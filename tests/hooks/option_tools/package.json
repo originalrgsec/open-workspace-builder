@@ -1,0 +1,11 @@
+{
+  "name": "owb-option-table-tools",
+  "private": true,
+  "description": "The package managers whose options the dependency gate tests compare. Nothing here ships.",
+  "dependencies": {
+    "@yarnpkg/cli-dist": "4.19.0",
+    "bun": "1.4.5",
+    "pnpm": "12.29.0",
+    "yarn": "1.22.22"
+  }
+}

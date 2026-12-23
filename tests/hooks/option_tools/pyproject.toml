@@ -1,0 +1,10 @@
+[project]
+name = "owb-option-table-tools"
+version = "0"
+description = "The pipx whose options the dependency gate tests compare. Nothing here ships."
+requires-python = ">=3.12"
+dependencies = ["pipx==1.9.0"]
+
+[tool.uv]
+package = false
+exclude-newer = "2026-12-15T12:00:00Z"
