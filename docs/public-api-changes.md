@@ -191,8 +191,7 @@ These do not affect consumers but are listed for transparency:
   `DriftStatus` wrapper had zero callers).
 - `security/quarantine.py`: `CveAuditFinding` dataclass,
   `parse_pip_audit_json`, and `collect_cve_exemptions` removed (zero
-  callers in OWB or CI; CVE exemption flow lives in the dependency
-  gate hook now).
+  callers in OWB or CI).
 
 ### Behaviour changes worth noting (no API change)
 

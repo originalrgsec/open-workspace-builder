@@ -17,14 +17,15 @@ This applies to:
 - `uv pip install <package>`
 - Adding a line to `pyproject.toml` dependencies and running `uv sync`
 
-**Quarantine enforcement:** uv supports native release-age filtering via `uv.toml`:
+**Quarantine enforcement:** uv supports native release-age filtering. Set it in each project's `pyproject.toml`, not globally:
 
 ```toml
+[tool.uv]
 exclude-newer = "7 days"
 ```
 
 This tells uv to ignore package versions published in the last 7 days during dependency
-resolution. For pip without uv, there is no equivalent built-in setting — use `pip-audit`
+resolution. Durations need uv 0.9.17 or later; with an older uv, use a fixed date. For pip without uv, there is no equivalent built-in setting — use `pip-audit`
 and pin dependencies with hashes in requirements.txt.
 
 **Scanning tools:**
@@ -34,7 +35,16 @@ and pin dependencies with hashes in requirements.txt.
 
 ### npm (Node.js)
 
-npm has no free, native release-age enforcement. Mitigate with:
+npm 11.10.0 and later can refuse new versions. Set the limit in the project's `.npmrc` (the unit
+is days). An older npm ignores the setting, so check `npm --version` first.
+
+```ini
+min-release-age=7
+```
+
+Bun 1.3.0 and later has `minimumReleaseAge = 604800` (seconds) under `[install]` in `bunfig.toml`.
+
+Also:
 
 - **Always use `npm ci`** in CI (never `npm install`). `npm ci` installs exactly what the
   lockfile specifies, preventing silent dependency drift.
@@ -77,8 +87,9 @@ compromised package.
 
 | Ecosystem | Quarantine Mechanism |
 |-----------|---------------------|
-| Python (uv) | `exclude-newer = "7 days"` in `uv.toml` (native enforcement) |
-| npm | Renovate `minimumReleaseAge: "7 days"` + manual publish-date check |
+| Python (uv) | `exclude-newer = "7 days"` under `[tool.uv]` in each `pyproject.toml` (native enforcement) |
+| npm | `min-release-age=7` in `.npmrc` (npm 11.10.0+), plus Renovate `minimumReleaseAge: "7 days"` |
+| Bun | `minimumReleaseAge = 604800` in `bunfig.toml` (Bun 1.3.0+) |
 | Rust | Manual review of publish dates; no native enforcement |
 | Go | Manual review of publish dates; no native enforcement |
 

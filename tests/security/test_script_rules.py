@@ -464,6 +464,7 @@ def test_rule_count_matches_everywhere() -> None:
         "docs/reference/glossary.md",
     ):
         counts = re.findall(
-            r"(\d+) (?:known attack signatures|patterns)", (ROOT / page).read_text(encoding="utf-8")
+            r"(\d+) (?:(?:known )?attack signatures|patterns)",
+            (ROOT / page).read_text(encoding="utf-8"),
         )
         assert counts and set(counts) == {str(len(bundled))}, page

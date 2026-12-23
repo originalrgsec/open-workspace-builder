@@ -235,11 +235,11 @@ Add this to every project's CLAUDE.md or equivalent:
 
 For those, you need: SCA scanning (Trivy), SAST, lockfile pinning, code review, and minimal dependency philosophy.
 
-### CVE exemption (automatic)
+### CVE exemption
 
 Updates that exist solely to close known CVEs are **exempt from the quarantine**. When `pip-audit` (or equivalent SCA tooling) detects a vulnerability with an available fix version, that fix may be adopted immediately regardless of its publish date.
 
-This exemption is automatic in CI: the dep-scan job runs a two-phase audit that detects CVEs with available fixes and exempts them from the quarantine check. Locally, advance `exclude-newer` in `pyproject.toml` to include the fix version, run `uv lock --upgrade-package <pkg>`, and record the bypass in `.owb/quarantine-bypasses.jsonl`.
+You apply the exemption yourself, for one package at a time. Advance `exclude-newer` in `pyproject.toml` to include the fix version, run `uv lock --upgrade-package <pkg>`, and record the bypass in `.owb/quarantine-bypasses.jsonl`. CI should not waive a known vulnerability because a fix exists: fail the build until the fix is locked, or until the advisory is suppressed with a reason and an expiry date.
 
 The exemption applies **only** to the specific packages with CVE fixes. All other packages remain subject to the full quarantine window. If advancing `exclude-newer` temporarily narrows the quarantine for other packages, that is an accepted tradeoff when security patches are involved.
 

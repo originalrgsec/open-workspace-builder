@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.20.1] - 2026-12-23
+
+Corrects bundled guidance and the README. No code changed; the dependency-gate
+hook is the same as in 1.20.0.
+
+### Fixed
+
+- **Supply-chain policy:** it said that CI lets a known vulnerability pass when a
+  fix exists. CI has not done that since 1.19.0. The policy now says to fail the
+  build until the fix is locked, or the advisory is suppressed with an expiry date.
+- **`dependency-security` rule:** it pointed to a global `uv.toml` and said that npm
+  has no release-age limit. It now matches the policy: `exclude-newer` in each
+  `pyproject.toml`, `min-release-age` for npm 11.10.0 and later, and
+  `minimumReleaseAge` for Bun 1.3.0 and later.
+- **README:** the number of attack signatures is 63, not 58. It now covers the
+  dependency gate, and a CI badge replaces an outdated test count.
+- **Tests:** `owb migrate`, `owb update` and `owb ecc update` are each tested to
+  refuse a file whose scan ended in an error. They already refused it.
+
 ## [1.20.0] - 2026-12-22
 
 **If you use the dependency-gate hook, copy the new version over your installed

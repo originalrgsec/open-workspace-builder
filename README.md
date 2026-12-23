@@ -5,13 +5,13 @@ An open-source internal developer platform (IDP) for AI coding assistants, with 
 [![PyPI](https://img.shields.io/pypi/v/open-workspace-builder)](https://pypi.org/project/open-workspace-builder/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Tests: 1561](https://img.shields.io/badge/tests-1561%20passed-brightgreen)](tests/)
+[![CI](https://github.com/originalrgsec/open-workspace-builder/actions/workflows/ci.yml/badge.svg)](https://github.com/originalrgsec/open-workspace-builder/actions/workflows/ci.yml)
 
 OWB is designed for individual developers who use AI coding assistants daily. It is not a team collaboration tool, a hosted service, or a SaaS platform.
 
 **Workspace as a platform.** `owb init` scaffolds a structured workspace from a single command: Obsidian knowledge vault, context files, development rules, custom skills, and a workspace config entry point. An interactive wizard handles model selection, vault structure, and security settings. Drift detection and interactive migration keep the workspace current as projects evolve.
 
-**Policy as code.** Security and development policies are expressed as machine-readable rules enforced automatically. Inline rules govern dependency installation, coding standards, and TDD workflow. Pre-commit hooks run secrets scanning (gitleaks), linting (ruff), SAST (Semgrep), and vulnerability scanning (Trivy). A three-layer security scanner with 58 attack signatures blocks prompt injection, data exfiltration, and MCP manipulation before content reaches your sessions.
+**Policy as code.** Security and development policies are expressed as machine-readable rules enforced automatically. Inline rules govern dependency installation, coding standards, and TDD workflow. Pre-commit hooks run secrets scanning (gitleaks), linting (ruff), SAST (Semgrep), and vulnerability scanning (Trivy). A three-layer security scanner with 63 attack signatures blocks prompt injection, data exfiltration, and MCP manipulation before content reaches your sessions.
 
 **Supply chain security.** Every dependency and content update passes through a security gate. Package quarantine (7-day aging), pre-install SCA (pip-audit + GuardDog), license auditing, OSS health scoring, suppression monitoring, and content provenance tracking protect the workspace from compromised packages and malicious upstream changes.
 
@@ -168,6 +168,12 @@ owb metrics by-story                            # cost per story ID
 
 Requires `[sheets]` extra for Google Sheets or `[xlsx]` for Excel export.
 
+## Dependency Gate for AI Assistants
+
+OWB ships `dependency-gate.py`, a hook that an AI coding assistant runs before each shell command. It blocks installs and one-off runs of packages that are newer than 7 days or have a license that is not allowed, packages from unlisted repositories, and tools that install agent skills. OWB does not install the hook, and upgrading OWB does not update a copy you made earlier.
+
+See [Supply Chain Security](docs/concepts/supply-chain-security.md#dependency-gate-for-ai-assistants) for what it checks and what it cannot see, and the [v1.20.0 notes](docs/releases/v1.20.0.md) for how to update an installed copy.
+
 ## Phase Model
 
 OWB uses a [phase model](docs/concepts/phases.md) to describe workspace maturity. Phase 0 (cold start) and Phase 1 (interactive sessions) are fully operational and represent the project's scope ceiling. The codebase is model-agnostic through LiteLLM, supporting any provider that speaks the protocol. Phase 2 and Phase 3 have been extracted to a separate Volcanix commercial product (see DRN-066).
@@ -210,7 +216,7 @@ git clone https://github.com/originalrgsec/open-workspace-builder.git
 cd open-workspace-builder
 uv sync --all-extras
 
-# Run tests (1253 tests)
+# Run tests
 uv run pytest tests/
 
 # Lint
