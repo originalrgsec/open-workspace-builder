@@ -12,6 +12,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from open_workspace_builder.security.tool_errors import failure_reason, one_line
+
 
 # ── Dataclasses ──────────────────────────────────────────────────────────
 
@@ -29,11 +31,19 @@ class VulnFinding:
 
 @dataclass(frozen=True)
 class AuditReport:
-    """Aggregated pip-audit results."""
+    """Aggregated pip-audit results.
+
+    ``skipped`` names every package without a result. ``failed`` and
+    ``not_looked_up`` give the reason as ``"<package>: <reason>"``: a lookup that
+    failed, or a package whose version is not known.
+    """
 
     findings: tuple[VulnFinding, ...]
     skipped: tuple[str, ...]
     fix_suggestions: tuple[str, ...]
+    failed: tuple[str, ...] = ()
+    not_looked_up: tuple[str, ...] = ()
+    not_run: str | None = None
 
 
 @dataclass(frozen=True)
@@ -49,10 +59,18 @@ class GuardDogFinding:
 
 @dataclass(frozen=True)
 class GuardDogReport:
-    """Aggregated guarddog results."""
+    """Aggregated guarddog results.
+
+    ``ratings`` holds packages that GuardDog 3 gives a risk rating. It rates some
+    harmless packages too, so they are not findings, but they are not ``clean``.
+    """
 
     flagged: tuple[GuardDogFinding, ...]
     clean: tuple[str, ...]
+    failed: tuple[str, ...] = ()
+    not_looked_up: tuple[str, ...] = ()
+    not_run: str | None = None
+    ratings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -61,6 +79,29 @@ class FullAuditReport:
 
     vuln_report: AuditReport
     guarddog_report: GuardDogReport
+
+    @property
+    def failed(self) -> tuple[str, ...]:
+        """Lookups that started and failed."""
+        return self._tagged(self.vuln_report.failed, self.guarddog_report.failed)
+
+    @property
+    def not_looked_up(self) -> tuple[str, ...]:
+        """Packages that a tool had no way to look up."""
+        return self._tagged(self.vuln_report.not_looked_up, self.guarddog_report.not_looked_up)
+
+    @property
+    def not_run(self) -> tuple[str, ...]:
+        """Tools that are not installed."""
+        return tuple(r for r in (self.vuln_report.not_run, self.guarddog_report.not_run) if r)
+
+    @staticmethod
+    def _tagged(vulns: tuple[str, ...], guarddog: tuple[str, ...]) -> tuple[str, ...]:
+        return (*(f"pip-audit: {v}" for v in vulns), *(f"GuardDog: {g}" for g in guarddog))
+
+
+class ToolNotInstalled(RuntimeError):
+    """An external tool is missing, so its check did not run."""
 
 
 # ── Suppressions ─────────────────────────────────────────────────────────
@@ -100,7 +141,11 @@ def _default_suppressions_path() -> Path:
 # ── Layer A: pip-audit (Python API) ──────────────────────────────────────
 
 
-def audit_known_vulns(fix: bool = False) -> AuditReport:
+def audit_known_vulns(
+    fix: bool = False,
+    *,
+    only: tuple[str, str | None] | None = None,
+) -> AuditReport:
     """Scan installed packages for known vulnerabilities via pip-audit.
 
     Uses the pip-audit Python API (``pip_audit._service``,
@@ -110,8 +155,12 @@ def audit_known_vulns(fix: bool = False) -> AuditReport:
     ----------
     fix:
         When *True*, include fix-version suggestions in the report.
+    only:
+        Look up this ``(name, version)`` instead of the whole environment. It does
+        not have to be installed. Without a version, the installed one is used.
     """
     try:
+        from packaging.version import InvalidVersion, Version
         from pip_audit._dependency_source.pip import PipSource
         from pip_audit._service.interface import ResolvedDependency, SkippedDependency
         from pip_audit._service.osv import OsvService
@@ -121,16 +170,37 @@ def audit_known_vulns(fix: bool = False) -> AuditReport:
             "Install it with: uv pip install pip-audit"
         ) from exc
 
-    source = PipSource()
     service = OsvService()
 
     findings: list[VulnFinding] = []
     skipped: list[str] = []
     fix_suggestions: list[str] = []
+    failed: list[str] = []
+    not_looked_up: list[str] = []
 
-    for dep in source.collect():
+    if only is not None:
+        name, version = only
+        version = version or _installed_version(name)
+        dependencies = []
+        if version is None:
+            skipped.append(name)
+            not_looked_up.append(f"{name}: not installed, and no exact version is given")
+        else:
+            try:
+                dependencies.append(ResolvedDependency(name, Version(version)))
+            except InvalidVersion as exc:
+                skipped.append(name)
+                failed.append(f"{name}: {one_line(exc)}")
+    else:
+        try:
+            dependencies = list(PipSource().collect())
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"pip-audit could not list packages: {one_line(exc)}") from exc
+
+    for dep in dependencies:
         if isinstance(dep, SkippedDependency):
             skipped.append(dep.name)
+            not_looked_up.append(f"{dep.name}: {one_line(dep.skip_reason)}")
             continue
 
         if not isinstance(dep, ResolvedDependency):
@@ -153,14 +223,26 @@ def audit_known_vulns(fix: bool = False) -> AuditReport:
                 )
                 if fix and fix_ver:
                     fix_suggestions.append(f"{dep_name}=={fix_ver}")
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             skipped.append(dep_name)
+            failed.append(f"{dep_name}: {type(exc).__name__}: {one_line(exc)}")
 
     return AuditReport(
         findings=tuple(findings),
         skipped=tuple(skipped),
         fix_suggestions=tuple(fix_suggestions),
+        failed=tuple(failed),
+        not_looked_up=tuple(not_looked_up),
     )
+
+
+def _installed_version(name: str) -> str | None:
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version(name)
+    except (PackageNotFoundError, ValueError):
+        return None
 
 
 # ── Layer B: guarddog (subprocess) ───────────────────────────────────────
@@ -178,24 +260,35 @@ def _run_guarddog(package: str) -> dict:
             env=env,
         )
     except FileNotFoundError as exc:
-        raise RuntimeError(
+        raise ToolNotInstalled(
             "guarddog requires uvx. Install uv first: https://docs.astral.sh/uv/"
         ) from exc
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f"guarddog timed out scanning {package}") from exc
 
     stdout = proc.stdout.strip()
-    if not stdout:
-        if proc.returncode != 0:
-            raise RuntimeError(
-                f"guarddog failed for {package} (exit {proc.returncode}): {proc.stderr.strip()}"
-            )
-        return {}
+    if not stdout or proc.returncode != 0:
+        reason = failure_reason(proc.returncode, proc.stderr)
+        raise RuntimeError(f"guarddog failed for {package} ({reason})")
 
     try:
-        return json.loads(stdout)  # type: ignore[no-any-return]
+        raw = json.loads(stdout)
     except json.JSONDecodeError:
-        raise RuntimeError(f"guarddog returned non-JSON for {package}: {stdout[:200]}") from None
+        raw = None
+    if not isinstance(raw, dict):
+        raise RuntimeError(f"guarddog returned non-JSON for {package}: {one_line(stdout, 200)}")
+    return raw
+
+
+def _guarddog_rating(package: str, raw: dict, suppressions: dict[str, list[str]]) -> str | None:
+    """Describe the risk rating that GuardDog 3 gives, or None if it found no risk."""
+    rules = {str(risk.get("threat_rule")) for risk in raw.get("risks") or []}
+    rules -= set(suppressions.get(package, []))
+    if not rules:
+        return None
+    score = raw.get("risk_score") or {}
+    label = f"{score.get('label', 'unknown')}, {score.get('score', '?')} of 10"
+    return one_line(f"{package}: {label} ({', '.join(sorted(rules))})")
 
 
 def _parse_guarddog_output(
@@ -255,6 +348,8 @@ def _guarddog_severity(score: float | int) -> str:
 def audit_malicious_code(
     packages: list[str],
     suppressions_file: Path | None = None,
+    *,
+    collect_errors: bool = False,
 ) -> GuardDogReport:
     """Scan packages for malicious code patterns using guarddog.
 
@@ -268,6 +363,9 @@ def audit_malicious_code(
     suppressions_file:
         Path to suppressions YAML for acknowledged false positives.
         Defaults to the bundled ``dep_audit_suppressions.yaml``.
+    collect_errors:
+        When *True*, a failed run goes into ``failed`` or ``not_run`` and the other
+        packages are still scanned. When *False*, it raises :class:`RuntimeError`.
     """
     effective_path = (
         suppressions_file if suppressions_file is not None else _default_suppressions_path()
@@ -275,16 +373,51 @@ def audit_malicious_code(
     suppressions = _load_suppressions(effective_path)
     all_flagged: list[GuardDogFinding] = []
     clean: list[str] = []
+    failed: list[str] = []
+    not_looked_up: list[str] = []
+    ratings: list[str] = []
+    not_run: str | None = None
 
     for pkg in packages:
-        raw = _run_guarddog(pkg)
+        try:
+            raw = _run_guarddog(pkg)
+        except ToolNotInstalled:
+            if not collect_errors:
+                raise
+            not_run = "GuardDog needs uvx, and uvx is not installed"
+            break
+        except RuntimeError as exc:
+            if not collect_errors:
+                raise
+            failed.append(f"{pkg}: {exc}")
+            continue
+
+        errors = raw.get("errors") or {}
+        reason = one_line(
+            "; ".join(map(str, errors.values() if isinstance(errors, dict) else errors))
+        )
+        if reason.startswith("Received status code: 404"):
+            not_looked_up.append(f"{pkg}: not found on PyPI")
+        elif reason:
+            failed.append(f"{pkg}: {reason}")
+
         pkg_findings = _parse_guarddog_output(pkg, raw, suppressions)
+        rating = _guarddog_rating(pkg, raw, suppressions)
+        if rating:
+            ratings.append(rating)
         if pkg_findings:
             all_flagged.extend(pkg_findings)
-        else:
+        elif not reason and not rating:
             clean.append(pkg)
 
-    return GuardDogReport(flagged=tuple(all_flagged), clean=tuple(clean))
+    return GuardDogReport(
+        flagged=tuple(all_flagged),
+        clean=tuple(clean),
+        failed=tuple(failed),
+        not_looked_up=tuple(not_looked_up),
+        not_run=not_run,
+        ratings=tuple(ratings),
+    )
 
 
 # ── Combined scanning ────────────────────────────────────────────────────
@@ -301,26 +434,25 @@ def audit_single_package(
     name:
         Package name (PyPI).
     version:
-        Optional version constraint for context (guarddog scans latest from PyPI).
+        Version to look up with pip-audit (guarddog scans latest from PyPI).
+        Without it, the installed version is used.
     """
     vuln_report = _audit_single_vuln(name, version)
-    guarddog_report = audit_malicious_code([name])
+    guarddog_report = audit_malicious_code([name], collect_errors=True)
     return FullAuditReport(vuln_report=vuln_report, guarddog_report=guarddog_report)
 
 
 def _audit_single_vuln(name: str, version: str | None) -> AuditReport:
-    """Run pip-audit filtering results for a single package."""
+    """Look up a single package with pip-audit."""
     try:
-        full = audit_known_vulns(fix=False)
+        return audit_known_vulns(fix=False, only=(name, version))
     except ImportError:
-        return AuditReport(findings=(), skipped=(name,), fix_suggestions=())
-
-    matching = tuple(f for f in full.findings if f.package.lower() == name.lower())
-    return AuditReport(
-        findings=matching,
-        skipped=full.skipped,
-        fix_suggestions=full.fix_suggestions,
-    )
+        return AuditReport(
+            findings=(),
+            skipped=(name,),
+            fix_suggestions=(),
+            not_run="pip-audit is not installed",
+        )
 
 
 def run_full_audit(
@@ -344,7 +476,9 @@ def run_full_audit(
 
     if deep:
         packages = _installed_package_names()
-        guarddog_report = audit_malicious_code(packages, suppressions_file=suppressions_file)
+        guarddog_report = audit_malicious_code(
+            packages, suppressions_file=suppressions_file, collect_errors=True
+        )
     else:
         guarddog_report = GuardDogReport(flagged=(), clean=())
 

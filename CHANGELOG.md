@@ -39,6 +39,12 @@ entries in the allowlists.
   always stopped at Layer 2 or 1. The trusted Everything Claude Code repository
   still gets Layer 1 only, and the output says so.
 - Scanner: a script that is too large or too complex to follow counts as incomplete.
+- **`owb security scan`, `owb audit deps` and `owb audit package` exit 1 when Semgrep,
+  pip-audit, GuardDog, gitleaks or Trivy failed,** for example without a network, and
+  name what was not checked. `owb audit gate` fails. A tool that is not installed does
+  not change the exit code of a scan.
+- `owb audit package --version` and SCA look up the exact version, also when the package
+  is not installed. Packages without a known version are listed as not looked up.
 - The MCP scan tool runs Layer 3 when it is configured, after the caller confirms
   the cost.
 - **`owb init` no longer writes `uv.toml`** at the workspace root. It made
@@ -51,6 +57,11 @@ entries in the allowlists.
 
 ### Fixed
 
+- **Failed security tools were reported as "OK".**
+- **`owb security secrets` works again.** gitleaks could not write its report on some
+  systems, and OWB printed "No secrets found". It needs gitleaks 8.22 or later.
+- SCA called a package clean although GuardDog rated it as a risk. The rating is now
+  shown, and does not count as a finding.
 - **The package contains every bundled skill file** (#19). Some scripts and data
   files were missing.
 - **`vault-audit` works on macOS** (#18). It also follows symbolic links and

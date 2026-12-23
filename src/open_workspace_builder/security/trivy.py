@@ -16,6 +16,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from open_workspace_builder.security.tool_errors import failure_reason
+
 SAFE_VERSION = "0.69.3"
 COMPROMISED_VERSIONS = ("0.69.4", "0.69.5", "0.69.6")
 
@@ -132,7 +134,13 @@ def scan_filesystem(
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f"Trivy scan timed out after {timeout}s") from exc
 
-    raw = json.loads(result.stdout) if result.stdout else {}
+    try:
+        raw = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        raw = None
+    if result.returncode != 0 or not isinstance(raw, dict):
+        reason = failure_reason(result.returncode, getattr(result, "stderr", ""))
+        raise RuntimeError(f"Trivy scan failed ({reason})")
     findings = parse_trivy_json(raw)
     ecosystems = _extract_ecosystems(raw)
 

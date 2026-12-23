@@ -128,8 +128,20 @@ def _serialize_audit_report(report: Any) -> dict[str, Any]:
                 for f in gd.flagged
             ],
             "clean": list(gd.clean),
+            "ratings": list(gd.ratings),
         },
+        "failed": list(report.failed),
+        "not_run": list(report.not_run),
+        "not_looked_up": list(report.not_looked_up),
     }
+
+
+def _audit_result(report: Any, extra: dict[str, Any]) -> Any:
+    """Serialize an audit. It is an error if a lookup failed or GuardDog is missing."""
+    result = {**_serialize_audit_report(report), **extra}
+    if report.failed or report.guarddog_report.not_run:
+        return _error_result(result)
+    return result
 
 
 # ── Server factory ───────────────────────────────────────────────────────
@@ -258,10 +270,7 @@ def create_server() -> FastMCP:
         from open_workspace_builder.security.dep_audit import run_full_audit
 
         report = run_full_audit(deep=deep, fix=fix)
-        result = _serialize_audit_report(report)
-        result["type"] = "dep_audit"
-        result["project_path"] = project_path
-        return result
+        return _audit_result(report, {"type": "dep_audit", "project_path": project_path})
 
     @mcp.tool()
     def owb_audit_package(
@@ -276,12 +285,15 @@ def create_server() -> FastMCP:
         from open_workspace_builder.security.dep_audit import audit_single_package
 
         report = audit_single_package(package_name, version)
-        result = _serialize_audit_report(report)
-        result["type"] = "package_audit"
-        result["package_name"] = package_name
-        result["version"] = version
-        result["ecosystem"] = ecosystem
-        return result
+        return _audit_result(
+            report,
+            {
+                "type": "package_audit",
+                "package_name": package_name,
+                "version": version,
+                "ecosystem": ecosystem,
+            },
+        )
 
     @mcp.tool()
     def owb_audit_licenses(

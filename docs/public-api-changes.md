@@ -54,6 +54,31 @@ Without `layers` it follows the configuration; before, it always ran 1 and 2. La
 now really runs, after the cost confirmation. If it cannot run, the result is an error
 with `incomplete` true and the reason in `layer3_not_run`.
 
+### Changed: a security tool that failed is not reported as clean
+
+- **Before:** `owb security scan`, `security sast`, `security secrets`, `audit deps`,
+  `audit package` and `audit gate` could report "OK" when Semgrep, pip-audit, GuardDog,
+  gitleaks or Trivy had failed.
+- **After:** they name what was not checked and exit 1, or 2 if something was found.
+  `audit gate` fails (exit 2), unless `fail_closed` is off. The MCP tools `owb_audit_deps`
+  and `owb_audit_package` return an error with the same data.
+- **JSON, added:** `failed` and `not_run` for each scanner in `owb security scan`;
+  `not_looked_up` and `guarddog_ratings` for SCA; `files_scanned` for SAST. `audit deps`
+  and `audit package` have all of these except `files_scanned`; `security sast` has
+  `failed` and `files_scanned`. `packages_scanned` now holds only packages that at least
+  one tool checked.
+- **Python, added:** `SastReport.failed` and `files_scanned`; `failed`, `not_looked_up` and
+  `not_run` on `AuditReport`, `GuardDogReport` and `FullAuditReport`;
+  `GuardDogReport.ratings`; `audit_known_vulns(only=(name, version))`;
+  `audit_malicious_code(collect_errors=True)`; `dep_discovery.discover_pins`.
+- **Python, changed:** `run_semgrep`, `trivy.scan_filesystem` and the secrets backends raise
+  `RuntimeError` when the tool gives no usable report. `run_full_audit` and
+  `audit_single_package` report a GuardDog failure in `failed` or `not_run` and no longer
+  raise it, so the pip-audit results are kept.
+
+`SastReport.rules_run` still holds the number of scanned files, as it always did. Use
+`files_scanned`.
+
 ### Behavior changed: bundled `dependency-gate.py`
 
 It blocks more commands; see the release notes. `PackageSpec` has a new field `channels`,
