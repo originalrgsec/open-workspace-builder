@@ -167,6 +167,7 @@ class SecurityConfig:
     scan_max_total_bytes: int = 104_857_600
     scan_max_semantic_files: int = 100
     scan_max_semantic_bytes: int = 1_048_576
+    scan_max_seconds: int = 300
 
 
 @dataclass(frozen=True)

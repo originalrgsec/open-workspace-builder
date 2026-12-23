@@ -321,17 +321,17 @@ def run_update(
                 verdict = review.verdict
                 from open_workspace_builder.security.scanner import ScanVerdict, is_incomplete
 
-                if isinstance(verdict, ScanVerdict):
-                    # A file that was not fully checked is refused like a
-                    # malicious one, never let through with a warning.
-                    if verdict.verdict == "malicious" or is_incomplete(verdict):
-                        is_malicious = True
-                    elif verdict.verdict == "flagged":
-                        is_flagged = True
-                    if hasattr(verdict, "flags"):
-                        scan_details = [
-                            f"[{f.severity}] {f.category}: {f.description}" for f in verdict.flags
-                        ]
+                # A file that was not fully checked, or a verdict of an unknown
+                # kind, is refused like a malicious one.
+                if not isinstance(verdict, ScanVerdict):
+                    is_malicious = True
+                    scan_details = ["[critical] unknown scan result"]
+                else:
+                    is_malicious = verdict.verdict == "malicious" or is_incomplete(verdict)
+                    is_flagged = not is_malicious and verdict.verdict == "flagged"
+                    scan_details = [
+                        f"[{f.severity}] {f.category}: {f.description}" for f in verdict.flags
+                    ]
 
             if is_malicious:
                 results.append(

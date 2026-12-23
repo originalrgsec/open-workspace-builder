@@ -146,12 +146,16 @@ def create_server() -> FastMCP:
         Layers: 1=structural checks, 2=pattern matching, 3=LLM semantic analysis.
         L1+L2 run by default. L3 requires explicit opt-in and confirmation.
         """
+        from open_workspace_builder.config import load_config
+        from open_workspace_builder.security.scanner import scan_limits
+
         effective_layers = tuple(layers) if layers else (1, 2)
+        security_config = load_config().security
 
         # L3 confirmation gate
         if 3 in effective_layers and not confirmed:
             target = Path(path)
-            item_count = _count_scannable_items(target)
+            item_count = _count_scannable_items(target, scan_limits(security_config))
             token_estimate = item_count * L3_TOKENS_PER_ITEM
             return _confirmation_response(
                 message=(
@@ -168,7 +172,7 @@ def create_server() -> FastMCP:
         # Batch confirmation gate (L1+L2 only, not for L3 which has its own gate)
         if 3 not in effective_layers:
             target = Path(path)
-            item_count = _count_scannable_items(target)
+            item_count = _count_scannable_items(target, scan_limits(security_config))
             if item_count >= BATCH_CONFIRM_THRESHOLD and not confirmed:
                 return _confirmation_response(
                     message=(f"Scanning {item_count} items. This may take a moment. Proceed?"),
@@ -181,7 +185,7 @@ def create_server() -> FastMCP:
 
         from open_workspace_builder.security.scanner import Scanner, is_incomplete
 
-        scanner = Scanner(layers=effective_layers)
+        scanner = Scanner(layers=effective_layers, security_config=security_config)
         target = Path(path)
 
         if target.is_file():
@@ -210,7 +214,7 @@ def create_server() -> FastMCP:
                 "Pass layers=[1,2,3] and confirmed=true to enable it."
             )
 
-        return result
+        return _error_result(result) if incomplete else result
 
     @mcp.tool()
     def owb_audit_deps(
@@ -288,13 +292,26 @@ def create_server() -> FastMCP:
 # ── Utility functions ────────────────────────────────────────────────────
 
 
-def _count_scannable_items(target: Path) -> int:
+def _error_result(result: dict[str, Any]) -> Any:
+    """Mark a result as an error for the client, and keep everything in it."""
+    import json
+
+    from mcp.types import CallToolResult, TextContent
+
+    return CallToolResult(
+        isError=True,
+        structuredContent=result,
+        content=[TextContent(type="text", text=json.dumps(result, indent=2))],
+    )
+
+
+def _count_scannable_items(target: Path, limits: Any = None) -> int:
     """Count the number of files that would be scanned in a path."""
     if target.is_file():
         return 1
     from open_workspace_builder.security.enumerate import enumerate_files
 
-    return len(enumerate_files(target).files)
+    return len(enumerate_files(target, limits).files)
 
 
 def _find_policy_file(project_path: str) -> Path | None:

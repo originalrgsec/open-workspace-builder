@@ -6,7 +6,7 @@ import json
 import os
 import time
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 from click.testing import CliRunner
@@ -55,7 +55,7 @@ class TestWhatIsOpened:
         "name",
         [
             "x.md", "x.py", "x.sh", "x.zsh", "x.js", "x.mjs", "x.cjs", "x.jsx", "x.ts",
-            "x.tsx", "x.rb", "x.pl", "x.ps1", "x.bat", "x.cmd", "X.PY",
+            "x.tsx", "x.rb", "x.pl", "x.ps1", "x.bat", "x.cmd", "X.PY", "x.bash", "x.mts", "x.php",
         ],
     )  # fmt: skip
     @pytest.mark.parametrize("parent", ["s/scripts", "s/node_modules/pkg/lib"])
@@ -111,6 +111,27 @@ class TestLinks:
         link.symlink_to(folder, target_is_directory=True)
         assert Scanner().scan_directory(link).summary["malicious"] == 1
 
+    @pytest.mark.parametrize(
+        ("link", "target"), [("SKILL.md", "notes.txt"), ("setup.js", "blob"), ("SKILL.md", "a.md")]
+    )
+    def test_link_gives_other_content_a_name_in_scope(
+        self, folder: Path, link: str, target: str
+    ) -> None:
+        _write(folder / "ok.md")
+        _write(folder / target, HOSTILE)
+        (folder / link).symlink_to(target)
+        report = Scanner().scan_directory(folder)
+        assert str(folder.resolve() / link) in {
+            v.file_path for v in report.verdicts if v.verdict == "malicious"
+        }
+
+    def test_special_file_is_reported(self, folder: Path) -> None:
+        _write(folder / "ok.md")
+        os.mkfifo(folder / "SKILL.md")
+        result, report = _scan(folder)
+        assert result.exit_code == 1
+        assert report["skipped"][0]["reason"] == "not a regular file"
+
 
 class TestExitCodes:
     def test_empty_folder_is_not_clean(self, folder: Path) -> None:
@@ -133,6 +154,18 @@ class TestExitCodes:
         _write(folder / "SKILL.md", "a" * 20_000)
         assert _scan(folder)[0].exit_code == 1
         assert _scan(folder / "SKILL.md")[0].exit_code == 1
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
+    def test_folder_that_lists_but_does_not_open(self, folder: Path) -> None:
+        _write(folder / "ok.md")
+        listed = _write(folder / "dir" / "x.md").parent
+        listed.chmod(0o444)
+        try:
+            result, report = _scan(folder)
+        finally:
+            listed.chmod(0o700)
+        assert result.exit_code == 1, result.output
+        assert report["skipped"][0]["reason"] == "cannot be examined"
 
     @pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
     def test_unreadable_file_and_folder_are_incomplete(self, folder: Path) -> None:
@@ -161,6 +194,30 @@ class TestLimits:
         assert limits.max_total_bytes == 100 * 1024 * 1024
         assert limits.max_semantic_files == 100
         assert Scanner()._limits == limits
+
+    @pytest.mark.parametrize("value", [0, -1, "10", 1.5, True, None])
+    def test_bad_value_is_refused_by_name(self, value: object) -> None:
+        with pytest.raises(ValueError, match="security.scan_max_files must be a whole number"):
+            self._scanner(scan_max_files=value)  # type: ignore[arg-type]
+
+    def test_bad_value_in_the_config_file_is_a_usage_error(self, folder: Path) -> None:
+        config = _write(folder.parent / "c.yaml", "security:\n  scan_max_files: many\n")
+        result, _ = _scan(folder, config=config)
+        assert result.exit_code == 2
+        assert "scan_max_files" in result.output
+
+    def test_time(self, folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        for i in range(4):
+            _write(folder / f"{i}.md")
+        clock = iter(range(0, 1000, 4))
+        monkeypatch.setattr(
+            "open_workspace_builder.security.scanner.time.monotonic", lambda: next(clock)
+        )
+        report = Scanner(
+            layers=(1,), security_config=SecurityConfig(scan_max_seconds=10)
+        ).scan_directory(folder)
+        assert report.files_checked == 2
+        assert "2 file(s) not checked" in report.skipped[0].reason
 
     def test_file_count(self, folder: Path) -> None:
         for i in range(4):
@@ -235,27 +292,41 @@ class TestLimits:
 
 
 class TestMcp:
-    def _call(self, tmp_path: Path, target: Path) -> dict:
-        from tests.test_mcp_server import _extract_tool
+    def _call(self, target: Path) -> tuple[bool, dict]:
+        """Call the tool the way a client does."""
+        import asyncio
 
-        from open_workspace_builder import mcp_server
+        from mcp.shared.memory import create_connected_server_and_client_session
 
-        with patch.object(mcp_server, "FastMCP", create=True) as fastmcp:
-            mcp_server.create_server()
-            tool = _extract_tool(fastmcp, "owb_security_scan")
-        return tool(path=str(target), confirmed=True)
+        from open_workspace_builder.mcp_server import create_server
 
-    def test_empty_folder_is_an_error(self, tmp_path: Path, folder: Path) -> None:
-        data = self._call(tmp_path, folder)
+        async def call():
+            async with create_connected_server_and_client_session(
+                create_server()._mcp_server
+            ) as client:
+                return await client.call_tool("owb_security_scan", {"path": str(target)})
+
+        result = asyncio.run(call())
+        return result.isError, json.loads(result.content[0].text)
+
+    def test_empty_folder_is_an_error(self, folder: Path) -> None:
+        is_error, data = self._call(folder)
+        assert is_error
         assert data["incomplete"] is True
         assert "not a clean result" in data["error"]
 
-    def test_incomplete_result_keeps_findings(self, tmp_path: Path, folder: Path) -> None:
+    def test_incomplete_result_is_an_error_and_keeps_findings(self, folder: Path) -> None:
         _write(folder / "a" / "SKILL.md", HOSTILE)
         (folder / "gone.md").symlink_to(folder / "missing")
-        data = self._call(tmp_path, folder)
-        assert data["incomplete"] is True
+        is_error, data = self._call(folder)
+        assert is_error
         assert data["summary"]["malicious"] == 1
+
+    def test_complete_result_is_not_an_error(self, folder: Path) -> None:
+        _write(folder / "a" / "SKILL.md")
+        is_error, data = self._call(folder)
+        assert not is_error
+        assert data["incomplete"] is False
 
     def test_count_matches_the_scan(self, folder: Path) -> None:
         from open_workspace_builder.mcp_server import _count_scannable_items
@@ -268,6 +339,8 @@ class TestMcp:
 
 BAD = {
     "script.sh": "echo hi\n",
+    "script.zsh": "echo hi\n",
+    "setup": "#!/usr/bin/env bash\necho hi\n",
     "long.md": "a" * 20_000,
     "big.md": "word \n" * 200_000,
 }
@@ -306,8 +379,6 @@ class TestInstallPathsStayStrict:
     ) -> None:
         from open_workspace_builder.engine import ecc_update
 
-        if name == "long.md" and layers == (1,):
-            pytest.skip("the line limit belongs to Layer 2")
         vendor = tmp_path / "vendor"
         vendor.mkdir()
 
@@ -371,3 +442,28 @@ class TestInstallPathsStayStrict:
         actions = {Path(a.path).name: a.action for a in report.actions}
         assert actions.get(name) == "blocked"
         assert not list(workspace.rglob(name))
+
+
+def test_ecc_update_refuses_an_unknown_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from open_workspace_builder.engine import ecc_update
+
+    def fetch(_vendor: Path, upstream: Path) -> str:
+        _write(upstream / "agents" / "a.md")
+        return "0" * 40
+
+    monkeypatch.setattr(ecc_update, "fetch_upstream", fetch)
+    scanner = MagicMock()
+    scanner.scan_file.return_value = object()
+    (result,) = ecc_update.run_update(tmp_path, accept_all=True, scanner=scanner)
+    assert result.action == "blocked"
+
+
+def test_model_cannot_turn_a_finding_into_a_skipped_check() -> None:
+    from open_workspace_builder.security.scanner import INCOMPLETE_CATEGORIES
+    from open_workspace_builder.security.semantic import _parse_response
+
+    for category in (*INCOMPLETE_CATEGORIES, None, 3):
+        text = json.dumps({"flags": [{"category": category, "severity": "critical"}]})
+        assert _parse_response(text)[0].category == "semantic"

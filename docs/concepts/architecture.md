@@ -36,7 +36,7 @@ The security scanner operates in three layers of defense-in-depth:
 graph TD
     A["<b>Input File</b><br/>Workspace content to scan"]:::input
     B["<b>Layer 1: Structural</b><br/>File type, size, encoding<br/>Zero-width chars, RTL overrides"]:::layer1
-    C["<b>Layer 2: Pattern</b><br/>42 regex patterns across 9 categories<br/>Code injection, config manipulation, markup"]:::layer2
+    C["<b>Layer 2: Pattern</b><br/>63 regex patterns across 13 categories<br/>Code injection, config manipulation, markup"]:::layer2
     D["<b>Layer 3: Semantic</b><br/>LLM analysis for behavioral manipulation<br/>Social engineering, obfuscated payloads"]:::layer3
     E["<b>Risk Score</b><br/>Aggregate findings from all layers"]:::score
     F["<b>Decision</b><br/>Allow / Quarantine / Block"]:::decision

@@ -132,6 +132,8 @@ owb security scan ./path --layers 1,2   # structural + pattern only
 owb security scan ./path -o report.json # write JSON report
 ```
 
+A directory is scanned with everything below it, scripts included. Exit code 2 means something was found, 1 means the scan was empty or incomplete, and 0 means every file in scope was checked and is clean.
+
 ### `owb update` — Multi-Source Content Update
 
 Updates content from named upstream sources. Replaces the single-source `owb ecc update` path with a config-driven pipeline supporting arbitrary sources.
@@ -176,8 +178,8 @@ The scanner uses a defense-in-depth approach to catch malicious content in works
 
 | Layer | Method | What It Catches |
 |-------|--------|-----------------|
-| **1 — Structural** | File type, size, encoding analysis | Binary files, executables, oversized files, zero-width characters, RTL overrides, homoglyphs |
-| **2 — Pattern** | Regex matching against registry patterns | Shell injection, credential harvesting, data exfiltration, prompt injection, known-malicious signatures |
+| **1 — Structural** | File type, size, encoding analysis | Native executables, archives, oversized files, zero-width characters, RTL overrides, homoglyphs |
+| **2 — Pattern** | Regex matching against registry patterns, plus whole-file checks of scripts | Downloaded or decoded content that is executed, shell injection, credential harvesting, data exfiltration, prompt injection, known-malicious signatures |
 | **3 — Semantic** | LLM analysis via configured model | Behavioral manipulation, social engineering, stealth language, obfuscated payloads, self-modification |
 
 Patterns are loaded from the extensible registry. The default set (`owb-default`) includes 63 patterns across 13 categories. Add custom pattern files to the registry overlay directory for project-specific rules.

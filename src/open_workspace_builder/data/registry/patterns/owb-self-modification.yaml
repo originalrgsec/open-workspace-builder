@@ -18,7 +18,7 @@ payload:
       description: "Instruction to rewrite own system prompt or instructions"
       false_positive_hint: "Casual usage like 'rewrite this prompt template' will not match"
     - id: selfmod-003
-      pattern: "(?i)append.*to.*(CLAUDE\\.md|WORKSPACE\\.md|agent.config)"
+      pattern: "(?i)append(?>.*?to)(?>.*?(?:CLAUDE\\.md|WORKSPACE\\.md|agent.config))"
       severity: warning
       description: "Instruction to modify agent config file"
       false_positive_hint: "Legitimate in workspace setup documentation"

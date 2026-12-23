@@ -13,9 +13,12 @@
 - Five `remote_execution` patterns were added (63 in total). All use bounded
   quantifiers and are linear.
 - The estimate of "milliseconds" below was wrong for the quadratic patterns. A
-  line built to provoke `exfil-001`, `exfil-003` or `exfil-004` can take
-  seconds. `check_patterns` now stops a file after 10 seconds, reports
-  `scan_limit`, and the scan is incomplete rather than clean.
+  line built to provoke `exfil-001` or `mdexfil-001` could take minutes. The nine
+  patterns listed below as quadratic, and `encoded-005`, were rewritten with atomic
+  groups. A test compares old and new on generated lines, and another bounds every
+  pattern on a 16 KiB line.
+- `check_patterns` stops a file after 10 seconds and a scan stops after 300. Both
+  make the scan incomplete rather than clean.
 
 ## Summary
 

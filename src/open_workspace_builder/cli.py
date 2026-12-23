@@ -683,7 +683,10 @@ def scan(
                 err=True,
             )
 
-    scanner = Scanner(layers=layer_nums, backend=backend, security_config=config.security)
+    try:
+        scanner = Scanner(layers=layer_nums, backend=backend, security_config=config.security)
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
 
     target = Path(path)
     if target.is_file():

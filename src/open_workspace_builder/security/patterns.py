@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from open_workspace_builder.security.enumerate import MAX_FILE_BYTES
+from open_workspace_builder.security.enumerate import MAX_FILE_BYTES, MAX_LINE_CHARS
 from open_workspace_builder.security.scanner import ScanFlag
 
 if TYPE_CHECKING:
@@ -22,7 +22,6 @@ _DEFAULT_PATTERNS_PATH = Path(__file__).parent / "data" / "patterns.yaml"
 # than feeding attacker-controlled content into potentially pathological
 # regex patterns. The caps are sized to accept every file currently in
 # content/skills/ and vendor/ecc/ with a comfortable margin.
-MAX_LINE_CHARS: int = 16 * 1024  # 16 KiB
 # Some patterns cost far more on a line built to provoke them. This stops the
 # file, between lines, once it has used its share.
 MAX_SECONDS_PER_FILE: float = 10.0
@@ -110,11 +109,20 @@ def load_patterns(
     return rules
 
 
+_COMMAND_START = re.compile(
+    r"(?i)curl|wget|iwr|irm|invoke-|downloadstring|iex|base64|xxd|sh|source|eval|exec|system|popen"
+)
+
+
 def _join_continued(lines: list[str], index: int) -> str:
     """Return a line with the few that continue it, so a command split over
     several lines is matched as the shell would run it."""
     text = lines[index]
-    for following in lines[index + 1 : index + 5]:
+    if not _COMMAND_START.search(text):
+        return text
+    for following in lines[index + 1 : index + 31]:
+        if len(text) > MAX_LINE_CHARS:
+            break
         stripped = text.rstrip()
         if stripped.endswith("\\"):
             text = stripped[:-1] + " " + following.strip()
@@ -183,7 +191,9 @@ def check_patterns(
     except OSError as exc:
         return [_unreadable(exc)]
 
-    lines = content.splitlines()
+    # Not splitlines(): it also splits on control characters, which would let one
+    # of them break up a phrase.
+    lines = content.split("\n")
     compiled: list[tuple[PatternRule, re.Pattern[str]]] = []
     for rule in patterns:
         try:

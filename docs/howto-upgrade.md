@@ -161,7 +161,7 @@ Confirm nothing was introduced that the scanner flags.
 owb security scan "$VAULT"
 ```
 
-Exit code 0 = clean. Exit code 2 = issues found. If issues appear on files that were just migrated, investigate before proceeding.
+Exit code 0 = clean. Exit code 1 = empty or incomplete scan. Exit code 2 = issues found. Since v1.19.0 the scan covers the whole vault, so it can report files that earlier versions never opened. If issues appear on files that were just migrated, investigate before proceeding.
 
 ## Step 8: Verify in a Live Session
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -64,7 +65,7 @@ class ScanReport:
 
 
 # Flags that mean part of a file was not checked.
-_INCOMPLETE_CATEGORIES = frozenset(
+INCOMPLETE_CATEGORIES = frozenset(
     {"scan_limit", "read_error", "semantic_error", "correlation_error"}
 )
 
@@ -72,7 +73,7 @@ _INCOMPLETE_CATEGORIES = frozenset(
 def has_finding(verdict: ScanVerdict) -> bool:
     """True if something was found, beyond a note that a check could not run."""
     return any(
-        f.severity in ("warning", "critical") and f.category not in _INCOMPLETE_CATEGORIES
+        f.severity in ("warning", "critical") and f.category not in INCOMPLETE_CATEGORIES
         for f in verdict.flags
     )
 
@@ -80,7 +81,7 @@ def has_finding(verdict: ScanVerdict) -> bool:
 def is_incomplete(verdict: ScanVerdict) -> bool:
     """True if this file was not fully checked."""
     return verdict.verdict == "error" or any(
-        f.category in _INCOMPLETE_CATEGORIES for f in verdict.flags
+        f.category in INCOMPLETE_CATEGORIES for f in verdict.flags
     )
 
 
@@ -92,6 +93,18 @@ def _compute_verdict(flags: tuple[ScanFlag, ...]) -> str:
     if "warning" in severities:
         return "flagged"
     return "clean"
+
+
+def scan_limits(config: SecurityConfig) -> ScanLimits:
+    """The configured limits. Raises ValueError for one that is not above 0."""
+    return ScanLimits(
+        max_file_bytes=config.scan_max_file_bytes,
+        max_files=config.scan_max_files,
+        max_total_bytes=config.scan_max_total_bytes,
+        max_semantic_files=config.scan_max_semantic_files,
+        max_semantic_bytes=config.scan_max_semantic_bytes,
+        max_seconds=config.scan_max_seconds,
+    )
 
 
 def _presence_verdicts(found: Enumeration) -> list[ScanVerdict]:
@@ -142,14 +155,7 @@ class Scanner:
         self._registry = registry
         self._ledger = ledger
         self._loaded_patterns: list | None = None
-        cfg = self._security_config
-        self._limits = ScanLimits(
-            max_file_bytes=cfg.scan_max_file_bytes,
-            max_files=cfg.scan_max_files,
-            max_total_bytes=cfg.scan_max_total_bytes,
-            max_semantic_files=cfg.scan_max_semantic_files,
-            max_semantic_bytes=cfg.scan_max_semantic_bytes,
-        )
+        self._limits = scan_limits(self._security_config)
 
     def _get_patterns(self) -> list:
         """Lazy-load patterns for Layer 2."""
@@ -259,8 +265,9 @@ class Scanner:
 
         Args:
             dir_path: Directory to scan.
-            glob_pattern: Restrict the scan to files matching this pattern. By
-                default the enumerator decides; see ``enumerate.py``.
+            glob_pattern: Scan only files matching this pattern, without the file
+                count and total size limits. By default the enumerator decides;
+                see ``enumerate.py``.
             source: Optional source name. When provided and a verdict is
                 malicious, a FlagEvent is recorded in the reputation ledger.
         """
@@ -280,7 +287,18 @@ class Scanner:
         verdicts: list[ScanVerdict] = []
         use_semantic = 3 in self._layers and self._backend is not None
         semantic_bytes = 0
+        deadline = time.monotonic() + self._limits.max_seconds
         for index, path in enumerate(found.files):
+            if time.monotonic() > deadline:
+                rest = len(found.files) - index
+                found.skipped.append(
+                    SkippedFile(
+                        str(path),
+                        f"time limit ({self._limits.max_seconds} s); {rest} file(s) not checked",
+                    )
+                )
+                del found.files[index:]
+                break
             if use_semantic:
                 try:
                     semantic_bytes += path.stat().st_size
@@ -342,7 +360,7 @@ class Scanner:
             directory=str(dir_path),
             verdicts=tuple(verdicts),
             summary=summary,
-            files_checked=len(found.files) + len(found.natives) + len(found.archives),
+            files_checked=len(found.files),
             out_of_scope=found.out_of_scope,
             skipped=tuple(found.skipped),
             linked=tuple(found.linked),

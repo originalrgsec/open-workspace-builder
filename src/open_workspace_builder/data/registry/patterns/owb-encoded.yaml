@@ -23,7 +23,7 @@ payload:
       description: "Hex-encoded string sequence"
       false_positive_hint: "Legitimate in binary protocol documentation"
     - id: encoded-005
-      pattern: "\\$\\(.*\\)"
+      pattern: "\\$\\([^\\n]*?\\)"
       severity: warning
       description: "Command substitution in shell"
       false_positive_hint: "Legitimate in shell scripting documentation"

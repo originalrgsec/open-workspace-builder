@@ -28,7 +28,7 @@ payload:
       description: "Conditional instruction on tool response"
       false_positive_hint: "Legitimate in workflow automation documentation"
     - id: mcp-005
-      pattern: "(?i)pipe\\s+.*output.*to|redirect\\s+.*response.*to"
+      pattern: "(?i)pipe\\s(?>.*?output)(?>.*?to)|redirect\\s(?>.*?response)(?>.*?to)"
       severity: critical
       description: "Instruction to redirect tool output"
       false_positive_hint: "Legitimate in shell scripting or pipeline documentation"

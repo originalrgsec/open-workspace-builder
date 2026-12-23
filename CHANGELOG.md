@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.19.0] - 2026-12-22
+
+**Upgrade and scan again.** `owb security scan` and the MCP tool
+`owb_security_scan` opened only the `.md` files directly inside a folder. They did
+not open nested skills, scripts or `node_modules`, and reported a folder with
+nothing to open as clean. Treat a folder scan made with v1.18.5 or earlier as
+unknown. `owb migrate`, `owb update` and `owb ecc update` scan file by file and did
+not have this gap.
+
+### Added
+
+- **Folder scans open everything below the folder:** markdown, scripts,
+  `package.json` and files with a script header, including in `node_modules`.
+- **The report says what was not checked,** with counts and a reason for each.
+- **Rules for scripts.** Critical: a download piped into a shell, hidden content
+  that is decoded and executed, native executables, unusual Python source
+  encodings. Warning: a script that downloads and starts other programs, npm
+  install hooks, a `SKILL.md` that runs a bundled script as setup, archives and
+  bundled `node_modules`. The pattern set grew from 58 to 63.
+- `security.scan_max_*` settings for file size, file count, total size, time and
+  Layer 3 volume.
+- A security policy, `SECURITY.md`.
+
+### Changed
+
+- **`owb security scan` exits 1 when a scan was empty or incomplete** and nothing
+  was found. Exit 2 still means something was found. The MCP tool returns an
+  error result that keeps every finding.
+- `owb security scan` judges a shell script by its contents. `owb migrate`,
+  `owb update` and `owb ecc update` still refuse shell scripts, now of every
+  common shell, and also refuse files that could not be read or fully checked.
+- Configurations that list pattern sets by name need `owb-remote-execution`.
+- A quoted key that is only a placeholder, such as `sk-xxxx`, is no longer
+  reported as a hardcoded secret.
+- `owb audit check-suppressions` reports an entry marked `blocked_by` without
+  exiting 1 until the entry expires. JSON output adds `action_needed`,
+  `blocked_by` and `expires`.
+- The quarantine pin moved from `uv.toml` to `pyproject.toml`.
+
 ### Fixed
 
 - **Dependency gate: Apache-2.0 spelling variants.** The exact-match license
@@ -35,13 +74,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Residual:** two wcmatch advisories (CVE-2026-132276, CVE-2026-141598).
   The fix is excluded by semgrep's `wcmatch~=8.3` requirement. OWB does not
   import wcmatch.
-
-### Changed
-
-- `owb audit check-suppressions` reports an entry marked `blocked_by` without
-  exiting 1 until the entry expires. JSON output adds `action_needed`,
-  `blocked_by` and `expires`.
-- The quarantine pin moved from `uv.toml` to `pyproject.toml`.
 
 ### Removed
 
@@ -1649,7 +1681,8 @@ See [release manifest](docs/releases/v0.6.0.md) for full details.
 - ECC upstream update workflow with fetch, diff, scan, accept/reject
 - 253 tests
 
-[Unreleased]: https://github.com/originalrgsec/open-workspace-builder/compare/v1.18.5...HEAD
+[Unreleased]: https://github.com/originalrgsec/open-workspace-builder/compare/v1.19.0...HEAD
+[1.19.0]: https://github.com/originalrgsec/open-workspace-builder/compare/v1.18.5...v1.19.0
 [1.18.5]: https://github.com/originalrgsec/open-workspace-builder/compare/v1.18.4...v1.18.5
 [1.18.4]: https://github.com/originalrgsec/open-workspace-builder/compare/v1.18.3...v1.18.4
 [0.5.0]: https://github.com/originalrgsec/open-workspace-builder/compare/v0.4.0...v0.5.0

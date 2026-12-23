@@ -29,7 +29,7 @@ _ASSIGNMENT = re.compile(
 _COPIED_FROM = re.compile(r"\s{0,4}(?:(?:await|String|str|bytes)\b[\s(]{0,4})?([A-Za-z_]\w{0,60})")
 _NAME = re.compile(r"[A-Za-z_]\w*")
 _EXECUTE = re.compile(
-    r"(?<![\w.])(?:(?:\w{0,20}[pP]rocess|cp|os|vm|require\([^)\n]{1,40}\))\.)?"
+    r"(?:(?<![\w.])|(?<=\)\.)|(?<=rocess\.)|(?<=\bcp\.)|(?<=\bos\.)|(?<=\bvm\.))"
     r"(?:eval|exec|execSync|execFile|execFileSync|spawn|spawnSync|Function|system|popen|"
     r"Popen|run|call|check_call|check_output|runInThisContext|runInNewContext|iex|"
     r"Invoke-Expression)\b[\s(]([^\n]{0,200})"
@@ -42,6 +42,11 @@ _NETWORK = re.compile(
     r"\bfetch\(|\bhttps?\.(?:get|request)\(|\baxios\b|\burllib\.request\b|\burlopen\(|"
     r"\brequests\.(?:get|post)\(|\bhttpx\.|\bInvoke-WebRequest\b|\bDownloadFile\(|"
     r"\burlretrieve\("
+)
+# Python decodes the file as this line says; the checks here read it as UTF-8.
+_ENCODING_LINE = re.compile(r"[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)")
+_PLAIN_ENCODING = re.compile(
+    r"(?i)utf-?8(?:-sig)?|ascii|us-ascii|latin-?1|iso-?8859-1|utf_8|cp1252"
 )
 _INSTALL_HOOKS = ("preinstall", "install", "postinstall")
 _RUN_BUNDLED = re.compile(
@@ -108,6 +113,17 @@ def _check_script(content: str) -> list[ScanFlag]:
                 "Script both downloads from the network and starts other programs",
             )
         )
+    for number, line in enumerate(content.split("\n", 2)[:2], start=1):
+        cookie = _ENCODING_LINE.match(line[:500])
+        if cookie and not _PLAIN_ENCODING.fullmatch(cookie.group(1)):
+            flags.append(
+                _flag(
+                    "critical",
+                    number,
+                    cookie.group().strip(),
+                    "Unusual source encoding hides what the script does",
+                )
+            )
     return flags
 
 

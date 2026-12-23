@@ -8,7 +8,7 @@ compatibility: ">=0.1.0"
 payload:
   patterns:
     - id: rexec-001
-      pattern: "\\b(?:curl|wget)\\b[^\\n]{0,500}(?<!\\|)\\|(?!\\|)\\s*(?:sudo\\s+(?:-\\w{1,20}\\s+){0,3})?(?:/[\\w./-]{0,60}/)?(?:env\\s+)?(?:(?:ba|z|da|k)?sh\\b|python3?(?:\\s+-)?\\s*(?:$|[;&`\"')]))"
+      pattern: "\\b(?:curl|wget)\\b[^\\n]{0,1000}(?<!\\|)\\|(?!\\|)\\s*(?:(?:sudo|xargs|env|command|exec|nohup)\\s+(?:-\\S{1,20}\\s+){0,3}){0,3}(?:/[\\w./-]{0,60}/)?(?:(?:ba|z|da|k|fi)?sh\\b|(?:python[\\d.]*|node|bun|deno|ruby|perl|php|pwsh|powershell)(?:\\s+run)?(?:\\s+-(?![\\w-])|\\s*(?:$|[;&`\"')#])))"
       severity: critical
       description: "Download piped straight into a shell"
       false_positive_hint: "Legitimate in vendor install instructions; read the script before running it"
@@ -18,17 +18,17 @@ payload:
       description: "Shell runs the output of a download"
       false_positive_hint: "Legitimate in vendor install instructions; read the script before running it"
     - id: rexec-003
-      pattern: "(?i)\\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring)\\b[^\\n]{0,300}\\|\\s*(?:iex|invoke-expression)\\b|\\b(?:iex|invoke-expression)\\b[^\\n]{0,80}\\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring)\\b"
+      pattern: "(?i)\\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring)\\b[^\\n]{0,300}\\|\\s*(?:iex|invoke-expression)\\b|\\b(?:iex|invoke-expression)\\b[^\\n]{0,200}\\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring|frombase64string)\\b|\\b(?:powershell|pwsh)(?:\\.exe)?\\b[^\\n]{0,200}\\s-e(?:nc|ncodedcommand)?\\s+[\\w+/=]{16}"
       severity: critical
-      description: "PowerShell runs a download"
+      description: "PowerShell runs a download or a hidden command"
       false_positive_hint: "Legitimate in vendor install instructions; read the script before running it"
     - id: rexec-004
-      pattern: "(?<![\\w.])(?:(?:child_process|cp|os|vm)\\.)?(?:eval|exec|execSync|Function|system|popen|runInThisContext|runInNewContext)\\s*\\([^\\n]{0,200}(?:\\batob\\(|b64decode\\(|\\bBuffer\\.from\\(|\\bfromhex\\(|unhexlify\\()"
+      pattern: "(?:(?<![\\w.])|(?<=\\)\\.)|(?<=rocess\\.)|(?<=\\bcp\\.)|(?<=\\bos\\.)|(?<=\\bvm\\.))(?:eval|exec|execSync|execFile|execFileSync|spawn|spawnSync|Function|system|popen|runInThisContext|runInNewContext)\\s*\\([^\\n]{0,200}(?:\\batob\\(|b64decode\\(|\\bBuffer\\.from\\(|\\bfromhex\\(|unhexlify\\()|(?:(?<![\\w.])|(?<=\\)\\.)|(?<=rocess\\.)|(?<=\\bcp\\.)|(?<=\\bos\\.)|(?<=\\bvm\\.))(?:eval|exec|Function)\\s*\\([^\\n]{0,100}(?:\\brequests\\.get\\(|\\burlopen\\(|\\bfetch\\()"
       severity: critical
-      description: "Decodes a hidden value and executes it"
+      description: "Executes a value that was decoded or downloaded"
       false_positive_hint: "Legitimate only in tests and security documentation"
     - id: rexec-005
-      pattern: "(?:\\bbase64\\s+(?:-d|-D|--decode)\\b|\\bxxd\\s+-r\\b)[^\\n]{0,200}(?<!\\|)\\|(?!\\|)\\s*(?:sudo\\s+(?:-\\w{1,20}\\s+){0,3})?(?:/[\\w./-]{0,60}/)?(?:env\\s+)?(?:(?:ba|z|da|k)?sh\\b|python3?(?:\\s+-)?\\s*(?:$|[;&`\"')]))"
+      pattern: "(?:\\bbase64\\s+(?:-d|-D|--decode)\\b|\\bxxd\\s+-r\\b)[^\\n]{0,200}(?<!\\|)\\|(?!\\|)\\s*(?:(?:sudo|xargs|env|command|exec|nohup)\\s+(?:-\\S{1,20}\\s+){0,3}){0,3}(?:/[\\w./-]{0,60}/)?(?:(?:ba|z|da|k|fi)?sh\\b|(?:python[\\d.]*|node|bun|deno|ruby|perl|php|pwsh|powershell)(?:\\s+run)?(?:\\s+-(?![\\w-])|\\s*(?:$|[;&`\"')#])))"
       severity: critical
       description: "Decoded data piped into a shell"
       false_positive_hint: "Legitimate only in tests and security documentation"

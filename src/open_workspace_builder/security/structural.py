@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from open_workspace_builder.security.enumerate import (
     MARKDOWN_SUFFIXES,
     MAX_FILE_BYTES,
+    MAX_LINE_CHARS,
     NATIVE_SUFFIXES,
+    SHELL_SCRIPT_SUFFIXES,
 )
 from open_workspace_builder.security.scanner import ScanFlag
 
@@ -23,7 +26,7 @@ _RTL_OVERRIDE = "\u202e"
 
 # Refused outright where content is installed for the user (migrate, update).
 # A scan the user asked for judges shell scripts by what they contain instead.
-_REFUSED_SCRIPTS: frozenset[str] = frozenset({".sh", ".bat", ".cmd", ".ps1"})
+_SHELL_HEADER = re.compile(r"#!\s*\S*(?:/|\s)(?:ba|z|da|k|fi)?sh\b|#!.*\b(?:ba|z|da|k|fi)?sh\b")
 
 # One hostile file can earn a warning on every line. Past this many of a kind,
 # more of the same adds nothing. Kinds are counted separately, so a flood of one
@@ -47,7 +50,7 @@ def check_file_type(path: Path, allow_scripts: bool = False) -> list[ScanFlag]:
         )
 
     suffix = path.suffix.lower()
-    if suffix in NATIVE_SUFFIXES or (suffix in _REFUSED_SCRIPTS and not allow_scripts):
+    if suffix in NATIVE_SUFFIXES or (suffix in SHELL_SCRIPT_SUFFIXES and not allow_scripts):
         flags.append(
             ScanFlag(
                 category="structural",
@@ -99,7 +102,9 @@ def check_file_size(path: Path, max_kb: int = 500) -> list[ScanFlag]:
     return flags
 
 
-def check_encoding(path: Path, max_bytes: int = MAX_FILE_BYTES) -> list[ScanFlag]:
+def check_encoding(
+    path: Path, max_bytes: int = MAX_FILE_BYTES, allow_scripts: bool = True
+) -> list[ScanFlag]:
     """Detect zero-width characters, RTL overrides, and homoglyphs.
 
     A file over ``max_bytes`` is not read, and is reported as not checked.
@@ -136,6 +141,28 @@ def check_encoding(path: Path, max_bytes: int = MAX_FILE_BYTES) -> list[ScanFlag
                 severity="warning",
                 evidence="NUL byte",
                 description="Not UTF-8 text; the content checks cannot read it",
+                layer=1,
+            )
+        )
+
+    if not allow_scripts and _SHELL_HEADER.match(content[:200]):
+        flags.append(
+            ScanFlag(
+                category="structural",
+                severity="critical",
+                evidence=content[:200].splitlines()[0],
+                description="Shell script in content directory",
+                layer=1,
+            )
+        )
+
+    if any(len(line) > MAX_LINE_CHARS for line in content.split("\n")):
+        flags.append(
+            ScanFlag(
+                category="scan_limit",
+                severity="warning",
+                evidence=f"a line is over {MAX_LINE_CHARS} characters",
+                description="The content checks skip a line this long",
                 layer=1,
             )
         )
@@ -251,5 +278,5 @@ def check_structural(
     flags: list[ScanFlag] = []
     flags.extend(check_file_type(path, allow_scripts=allow_scripts))
     flags.extend(check_file_size(path, max_kb=min(500, max_bytes // 1024)))
-    flags.extend(check_encoding(path, max_bytes))
+    flags.extend(check_encoding(path, max_bytes, allow_scripts))
     return flags

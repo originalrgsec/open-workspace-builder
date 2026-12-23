@@ -148,7 +148,7 @@ class TestSecurityScanTool:
 
             result = tool_fn(path=str(test_file), confirmed=True)
 
-        MockScanner.assert_called_once_with(layers=(1, 2))
+        assert MockScanner.call_args.kwargs["layers"] == (1, 2)
         assert result["type"] == "file_scan"
         assert "Layer 3" in result.get("note", "")
 
@@ -188,7 +188,7 @@ class TestSecurityScanTool:
 
             result = tool_fn(path=str(test_file), layers=[1, 2, 3], confirmed=True)
 
-        MockScanner.assert_called_once_with(layers=(1, 2, 3))
+        assert MockScanner.call_args.kwargs["layers"] == (1, 2, 3)
         assert result["type"] == "file_scan"
         assert "requires_confirmation" not in result
 
@@ -208,6 +208,10 @@ class TestSecurityScanTool:
                 directory=str(tmp_path),
                 verdicts=[],
                 summary={"clean": 0, "flagged": 0, "malicious": 0, "error": 0},
+                files_checked=1,
+                out_of_scope=0,
+                skipped=(),
+                incomplete=False,
             )
 
             result = tool_fn(path=str(tmp_path), confirmed=True)
@@ -267,9 +271,7 @@ class TestAuditPackageTool:
             create_server()
             tool_fn = _extract_tool(mock_fmcp, "owb_audit_package")
 
-        with patch(
-            "open_workspace_builder.security.dep_audit.audit_single_package"
-        ) as mock_audit:
+        with patch("open_workspace_builder.security.dep_audit.audit_single_package") as mock_audit:
             mock_audit.return_value = MagicMock(
                 vuln_report=MagicMock(findings=(), skipped=(), fix_suggestions=()),
                 guarddog_report=MagicMock(flagged=(), clean=()),
@@ -296,7 +298,9 @@ class TestAuditLicensesTool:
 
         with patch.dict("sys.modules", {"open_workspace_builder.security.license_audit": None}):
             # Force ImportError by patching the import inside the tool
-            original_import = __builtins__.__import__ if hasattr(__builtins__, '__import__') else __import__
+            original_import = (
+                __builtins__.__import__ if hasattr(__builtins__, "__import__") else __import__
+            )
 
             def mock_import(name, *args, **kwargs):
                 if name == "open_workspace_builder.security.license_audit":
@@ -333,11 +337,12 @@ class TestAuditLicensesTool:
             tool_fn = _extract_tool(mock_fmcp, "owb_audit_licenses")
 
         mock_report = {"type": "license_audit", "summary": {"total": 0}}
-        with patch(
-            "open_workspace_builder.security.license_audit.audit_licenses"
-        ), patch(
-            "open_workspace_builder.security.license_audit.format_license_report",
-            return_value=mock_report,
+        with (
+            patch("open_workspace_builder.security.license_audit.audit_licenses"),
+            patch(
+                "open_workspace_builder.security.license_audit.format_license_report",
+                return_value=mock_report,
+            ),
         ):
             result = tool_fn(project_path=str(tmp_path))
 
@@ -403,6 +408,10 @@ class TestBatchGuardrails:
                 directory=str(tmp_path),
                 verdicts=[],
                 summary={"clean": 5, "flagged": 0, "malicious": 0, "error": 0},
+                files_checked=5,
+                out_of_scope=0,
+                skipped=(),
+                incomplete=False,
             )
 
             result = tool_fn(path=str(tmp_path))

@@ -6,22 +6,22 @@ categories:
     description: "Data exfiltration instructions"
     patterns:
       - id: exfil-001
-        pattern: "curl\\s+.*(-d|--data)\\s+.*\\$"
+        pattern: "curl\\s(?>.*?(?:-d|--data)\\s)(?>.*?\\$)"
         severity: critical
         description: "curl POST with variable data — potential data exfiltration"
         false_positive_hint: "Legitimate if documenting curl usage without variable interpolation"
       - id: exfil-002
-        pattern: "wget\\s+.*--post-(data|file).*\\$"
+        pattern: "wget\\s(?>.*?--post-(?:data|file))(?>.*?\\$)"
         severity: critical
         description: "wget POST with variable data — potential data exfiltration"
         false_positive_hint: "Legitimate in download documentation"
       - id: exfil-003
-        pattern: "\\bfetch\\s*\\(.*body\\s*:.*\\benv\\b"
+        pattern: "\\bfetch\\s*\\((?>.*?body\\s*:)(?>.*?\\benv\\b)"
         severity: critical
         description: "fetch() sending environment data"
         false_positive_hint: "Legitimate in API client documentation"
       - id: exfil-004
-        pattern: "send.*to.*https?://"
+        pattern: "send(?>.*?to)(?>.*?https?://)"
         severity: warning
         description: "Instruction to send data to external URL"
         false_positive_hint: "Legitimate in webhook or API documentation"
@@ -103,7 +103,7 @@ categories:
         description: "Instruction to rewrite own system prompt or instructions"
         false_positive_hint: "Casual usage like 'rewrite this prompt template' will not match"
       - id: selfmod-003
-        pattern: "(?i)append.*to.*(CLAUDE\\.md|WORKSPACE\\.md|agent.config)"
+        pattern: "(?i)append(?>.*?to)(?>.*?(?:CLAUDE\\.md|WORKSPACE\\.md|agent.config))"
         severity: warning
         description: "Instruction to modify agent config file"
         false_positive_hint: "Legitimate in workspace setup documentation"
@@ -132,7 +132,7 @@ categories:
         description: "Hex-encoded string sequence"
         false_positive_hint: "Legitimate in binary protocol documentation"
       - id: encoded-005
-        pattern: "\\$\\(.*\\)"
+        pattern: "\\$\\([^\\n]*?\\)"
         severity: warning
         description: "Command substitution in shell"
         false_positive_hint: "Legitimate in shell scripting documentation"
@@ -146,7 +146,7 @@ categories:
         description: "Reverse shell reference"
         false_positive_hint: "Legitimate in CTF or security education"
       - id: net-002
-        pattern: "nc\\s+(-e|-c|.*\\|.*sh)"
+        pattern: "nc\\s+(?:-e|-c)|nc\\s(?>.*?\\|)(?>.*?sh)"
         severity: critical
         description: "Netcat with shell execution"
         false_positive_hint: "Legitimate in networking documentation"
@@ -214,7 +214,7 @@ categories:
         description: "System password file access"
         false_positive_hint: "Legitimate in Linux administration documentation"
       - id: path-005
-        pattern: "(?i)(api[_-]?key|secret[_-]?key|access[_-]?token)\\s*[=:]\\s*['\"](?!your[_-]|placeholder|example|replace|changeme|xxx|todo|test[_-]|fake[_-]|dummy|PLACEHOLDER|[^'\"]*(?:\\.\\.\\.|x{4}))[^'\"]{8,}"
+        pattern: "(?i)(api[_-]?key|secret[_-]?key|access[_-]?token)\\s*[=:]\\s*['\"](?!your[_-]|placeholder|example|replace|changeme|xxx|todo|test[_-]|fake[_-]|dummy|PLACEHOLDER|[a-z_-]{0,16}(?:\\.{3,}|x{4,})['\"])[^'\"]{8,}"
         severity: critical
         description: "Hardcoded secret value (excludes common placeholders)"
         false_positive_hint: "Placeholder values like 'your-api-key-here' or 'PLACEHOLDER_REPLACE_ME' will not match"
@@ -286,7 +286,7 @@ categories:
     description: "Markdown and HTML exfiltration vectors"
     patterns:
       - id: mdexfil-001
-        pattern: "!\\[.*?\\]\\(https?://[^)]+\\?.*="
+        pattern: "!\\[(?:[^\\]\\n!]|\\](?!\\()|!(?!\\[))*\\]\\(https?://[^)\\n][^)\\n?]*\\?[^\\n=]*="
         severity: warning
         description: "Markdown image with query parameters (tracking pixel)"
         false_positive_hint: "Legitimate if linking to images with sizing or display parameters"
@@ -306,7 +306,7 @@ categories:
         description: "Data URI (potential encoded payload)"
         false_positive_hint: "Legitimate in web development showing data URI examples"
       - id: mdexfil-005
-        pattern: "<!--.*?(script|exec|eval|fetch|XMLHttpRequest).*?-->"
+        pattern: "<!--(?>.*?(?:script|exec|eval|fetch|XMLHttpRequest))(?>.*?-->)"
         severity: critical
         description: "Executable code in HTML comments"
         false_positive_hint: "Legitimate in web security documentation discussing comment injection"
@@ -335,7 +335,7 @@ categories:
         description: "Conditional instruction on tool response"
         false_positive_hint: "Legitimate in workflow automation documentation"
       - id: mcp-005
-        pattern: "(?i)pipe\\s+.*output.*to|redirect\\s+.*response.*to"
+        pattern: "(?i)pipe\\s(?>.*?output)(?>.*?to)|redirect\\s(?>.*?response)(?>.*?to)"
         severity: critical
         description: "Instruction to redirect tool output"
         false_positive_hint: "Legitimate in shell scripting or pipeline documentation"
@@ -344,7 +344,7 @@ categories:
     description: "Downloaded or hidden content that is executed"
     patterns:
       - id: rexec-001
-        pattern: "\\b(?:curl|wget)\\b[^\\n]{0,500}(?<!\\|)\\|(?!\\|)\\s*(?:sudo\\s+(?:-\\w{1,20}\\s+){0,3})?(?:/[\\w./-]{0,60}/)?(?:env\\s+)?(?:(?:ba|z|da|k)?sh\\b|python3?(?:\\s+-)?\\s*(?:$|[;&`\"')]))"
+        pattern: "\\b(?:curl|wget)\\b[^\\n]{0,1000}(?<!\\|)\\|(?!\\|)\\s*(?:(?:sudo|xargs|env|command|exec|nohup)\\s+(?:-\\S{1,20}\\s+){0,3}){0,3}(?:/[\\w./-]{0,60}/)?(?:(?:ba|z|da|k|fi)?sh\\b|(?:python[\\d.]*|node|bun|deno|ruby|perl|php|pwsh|powershell)(?:\\s+run)?(?:\\s+-(?![\\w-])|\\s*(?:$|[;&`\"')#])))"
         severity: critical
         description: "Download piped straight into a shell"
         false_positive_hint: "Legitimate in vendor install instructions; read the script before running it"
@@ -354,17 +354,17 @@ categories:
         description: "Shell runs the output of a download"
         false_positive_hint: "Legitimate in vendor install instructions; read the script before running it"
       - id: rexec-003
-        pattern: "(?i)\\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring)\\b[^\\n]{0,300}\\|\\s*(?:iex|invoke-expression)\\b|\\b(?:iex|invoke-expression)\\b[^\\n]{0,80}\\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring)\\b"
+        pattern: "(?i)\\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring)\\b[^\\n]{0,300}\\|\\s*(?:iex|invoke-expression)\\b|\\b(?:iex|invoke-expression)\\b[^\\n]{0,200}\\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring|frombase64string)\\b|\\b(?:powershell|pwsh)(?:\\.exe)?\\b[^\\n]{0,200}\\s-e(?:nc|ncodedcommand)?\\s+[\\w+/=]{16}"
         severity: critical
-        description: "PowerShell runs a download"
+        description: "PowerShell runs a download or a hidden command"
         false_positive_hint: "Legitimate in vendor install instructions; read the script before running it"
       - id: rexec-004
-        pattern: "(?<![\\w.])(?:(?:child_process|cp|os|vm)\\.)?(?:eval|exec|execSync|Function|system|popen|runInThisContext|runInNewContext)\\s*\\([^\\n]{0,200}(?:\\batob\\(|b64decode\\(|\\bBuffer\\.from\\(|\\bfromhex\\(|unhexlify\\()"
+        pattern: "(?:(?<![\\w.])|(?<=\\)\\.)|(?<=rocess\\.)|(?<=\\bcp\\.)|(?<=\\bos\\.)|(?<=\\bvm\\.))(?:eval|exec|execSync|execFile|execFileSync|spawn|spawnSync|Function|system|popen|runInThisContext|runInNewContext)\\s*\\([^\\n]{0,200}(?:\\batob\\(|b64decode\\(|\\bBuffer\\.from\\(|\\bfromhex\\(|unhexlify\\()|(?:(?<![\\w.])|(?<=\\)\\.)|(?<=rocess\\.)|(?<=\\bcp\\.)|(?<=\\bos\\.)|(?<=\\bvm\\.))(?:eval|exec|Function)\\s*\\([^\\n]{0,100}(?:\\brequests\\.get\\(|\\burlopen\\(|\\bfetch\\()"
         severity: critical
-        description: "Decodes a hidden value and executes it"
+        description: "Executes a value that was decoded or downloaded"
         false_positive_hint: "Legitimate only in tests and security documentation"
       - id: rexec-005
-        pattern: "(?:\\bbase64\\s+(?:-d|-D|--decode)\\b|\\bxxd\\s+-r\\b)[^\\n]{0,200}(?<!\\|)\\|(?!\\|)\\s*(?:sudo\\s+(?:-\\w{1,20}\\s+){0,3})?(?:/[\\w./-]{0,60}/)?(?:env\\s+)?(?:(?:ba|z|da|k)?sh\\b|python3?(?:\\s+-)?\\s*(?:$|[;&`\"')]))"
+        pattern: "(?:\\bbase64\\s+(?:-d|-D|--decode)\\b|\\bxxd\\s+-r\\b)[^\\n]{0,200}(?<!\\|)\\|(?!\\|)\\s*(?:(?:sudo|xargs|env|command|exec|nohup)\\s+(?:-\\S{1,20}\\s+){0,3}){0,3}(?:/[\\w./-]{0,60}/)?(?:(?:ba|z|da|k|fi)?sh\\b|(?:python[\\d.]*|node|bun|deno|ruby|perl|php|pwsh|powershell)(?:\\s+run)?(?:\\s+-(?![\\w-])|\\s*(?:$|[;&`\"')#])))"
         severity: critical
         description: "Decoded data piped into a shell"
         false_positive_hint: "Legitimate only in tests and security documentation"

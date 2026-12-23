@@ -9,19 +9,40 @@ reported with a reason. A scan that skipped something it should have opened is
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
 MAX_FILE_BYTES: int = 1024 * 1024
+MAX_LINE_CHARS: int = 16 * 1024
 MAX_FILES: int = 5_000
 MAX_TOTAL_BYTES: int = 100 * 1024 * 1024
 MAX_SEMANTIC_FILES: int = 100
 MAX_SEMANTIC_BYTES: int = 1024 * 1024
+MAX_SECONDS: int = 300
 
-SHELL_SCRIPT_SUFFIXES: frozenset[str] = frozenset({".sh", ".zsh", ".ps1", ".bat", ".cmd"})
+SHELL_SCRIPT_SUFFIXES: frozenset[str] = frozenset(
+    {
+        ".sh",
+        ".bash",
+        ".zsh",
+        ".ksh",
+        ".fish",
+        ".command",
+        ".ps1",
+        ".psm1",
+        ".bat",
+        ".cmd",
+        ".vbs",
+    }  # fmt: skip
+)
 SCRIPT_SUFFIXES: frozenset[str] = SHELL_SCRIPT_SUFFIXES | {
     ".py",
+    ".pyw",
+    ".php",
+    ".mts",
+    ".cts",
     ".js",
     ".mjs",
     ".cjs",
@@ -71,6 +92,15 @@ class ScanLimits:
     max_total_bytes: int = MAX_TOTAL_BYTES
     max_semantic_files: int = MAX_SEMANTIC_FILES
     max_semantic_bytes: int = MAX_SEMANTIC_BYTES
+    max_seconds: int = MAX_SECONDS
+
+    def __post_init__(self) -> None:
+        for name, value in vars(self).items():
+            if type(value) is not int or value < 1:
+                raise ValueError(
+                    f"security.{name.replace('max_', 'scan_max_', 1)} must be a whole number "
+                    f"above 0, not {value!r}"
+                )
 
 
 @dataclass(frozen=True)
@@ -90,7 +120,8 @@ class Enumeration:
     archives: list[Path] = field(default_factory=list)
     bundled_modules: list[Path] = field(default_factory=list)
     skipped: list[SkippedFile] = field(default_factory=list)  # should have been opened
-    linked: list[SkippedFile] = field(default_factory=list)  # target is scanned in place
+    linked: list[SkippedFile] = field(default_factory=list)
+    links: list[tuple[Path, Path]] = field(default_factory=list)  # file link, target
     out_of_scope: int = 0
 
     @property
@@ -108,17 +139,24 @@ def _entries(root: Path, result: Enumeration) -> Iterator[Path]:
         here = Path(folder)
         dirnames.sort()
         for name in list(dirnames):
-            if (here / name).is_symlink():
+            if os.path.islink(here / name):
                 dirnames.remove(name)
                 _record_link(here / name, root, result)
             elif name == "node_modules" and "node_modules" not in here.relative_to(root).parts:
                 result.bundled_modules.append(here / name)
         for name in sorted(filenames):
             path = here / name
-            if path.is_symlink():
+            try:
+                mode = path.lstat().st_mode
+            except OSError:
+                result.skipped.append(SkippedFile(str(path), "cannot be examined"))
+                continue
+            if stat.S_ISLNK(mode):
                 _record_link(path, root, result)
-            elif path.is_file():
+            elif stat.S_ISREG(mode):
                 yield path
+            else:
+                result.skipped.append(SkippedFile(str(path), "not a regular file"))
 
 
 def _record_link(path: Path, root: Path, result: Enumeration) -> None:
@@ -129,8 +167,19 @@ def _record_link(path: Path, root: Path, result: Enumeration) -> None:
         return
     if target.is_relative_to(root):
         result.linked.append(SkippedFile(str(path), "symbolic link inside the folder"))
+        if target.is_file():
+            result.links.append((path, target))
     else:
         result.skipped.append(SkippedFile(str(path), "symbolic link leaves the folder"))
+
+
+def _named_in_scope(path: Path) -> bool:
+    suffix = path.suffix.lower()
+    return (
+        suffix in MARKDOWN_SUFFIXES
+        or suffix in SCRIPT_SUFFIXES
+        or path.name.lower() in SCANNED_NAMES
+    )
 
 
 def _is_script_or_native(path: Path) -> tuple[bool, bool]:
@@ -150,12 +199,7 @@ def enumerate_files(root: Path, limits: ScanLimits | None = None) -> Enumeration
     total = 0
     for path in _entries(root.resolve(), result):
         suffix = path.suffix.lower()
-        in_scope = (
-            suffix in MARKDOWN_SUFFIXES
-            or suffix in SCRIPT_SUFFIXES
-            or path.name.lower() in SCANNED_NAMES
-        )
-        if not in_scope:
+        if not _named_in_scope(path):
             script, native = _is_script_or_native(path)
             if native or suffix in NATIVE_SUFFIXES:
                 result.natives.append(path)
@@ -179,4 +223,14 @@ def enumerate_files(root: Path, limits: ScanLimits | None = None) -> Enumeration
             )
             break
         result.files.append(path)
+
+    # A tool that opens the link sees the target's content under the link's name.
+    # Scan it under that name too, unless the target was scanned as the same kind.
+    scanned = {(path, path.name.lower()) for path in result.files}
+    for link, target in result.links:
+        if _named_in_scope(link) and (target, link.name.lower()) not in scanned:
+            if len(result.files) >= limits.max_files:
+                result.skipped.append(SkippedFile(str(link), f"file limit ({limits.max_files})"))
+                break
+            result.files.append(link)
     return result
