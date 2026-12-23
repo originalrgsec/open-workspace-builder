@@ -46,7 +46,6 @@ def stub_subprocess(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Stub subprocess.run for venv creation, pip ops, and dist enumeration."""
     config: dict[str, Any] = {
         "venv_rc": 0,
-        "pip_upgrade_rc": 0,
         "install_rc": 0,
         "enumerate_rc": 0,
         "enumerate_stdout": json.dumps(FAKE_DISTS),
@@ -70,8 +69,6 @@ def stub_subprocess(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         argv0 = str(argv[0])
 
         if argv0.endswith("pip") or argv0.endswith("pip.exe"):
-            if "--upgrade" in argv:
-                return SimpleNamespace(returncode=config["pip_upgrade_rc"], stdout="", stderr="")
             return SimpleNamespace(returncode=config["install_rc"], stdout="", stderr="install err")
 
         if (argv0.endswith("python") or argv0.endswith("python.exe")) and "-c" in argv:
@@ -199,12 +196,12 @@ class TestGenerateSbom:
         with pytest.raises(RuntimeError, match="venv creation failed"):
             generate_sbom_mod.generate_sbom(fake_wheel, "1.9.0", tmp_path / "sbom.json")
 
-    def test_pip_upgrade_failure_raises(
+    def test_installs_nothing_but_the_wheel(
         self, fake_wheel: Path, tmp_path: Path, stub_subprocess: dict[str, Any]
     ) -> None:
-        stub_subprocess["pip_upgrade_rc"] = 1
-        with pytest.raises(RuntimeError, match="pip upgrade failed"):
-            generate_sbom_mod.generate_sbom(fake_wheel, "1.9.0", tmp_path / "sbom.json")
+        generate_sbom_mod.generate_sbom(fake_wheel, "1.9.0", tmp_path / "sbom.json")
+        installs = [c for c in stub_subprocess["calls"] if "install" in c]
+        assert [c[-1] for c in installs] == [str(fake_wheel)]
 
     def test_install_failure_raises(
         self, fake_wheel: Path, tmp_path: Path, stub_subprocess: dict[str, Any]

@@ -91,7 +91,7 @@ class TestLoadSuppressions:
         """The bundled suppressions.yaml should load without errors."""
         result = load_suppressions()
         assert len(result) >= 1
-        assert result[0].cve == "CVE-2026-4539"
+        assert all(entry.expires for entry in result)
 
 
 # ── OSV response parsing ─────────────────────────────────────────────────

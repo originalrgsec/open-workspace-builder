@@ -183,10 +183,6 @@ def generate_sbom(wheel_path: Path, version: str, output_path: Path) -> None:
 
         pip = _venv_bin(venv_path, "pip")
         _run(
-            [str(pip), "install", "--quiet", "--upgrade", "pip"],
-            "pip upgrade",
-        )
-        _run(
             [str(pip), "install", "--quiet", str(wheel_path)],
             "wheel install",
         )

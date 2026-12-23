@@ -19,6 +19,8 @@ class Suppression:
     pinned_version: str | None = None
     osv_id: str | None = None
     ci_flag: str | None = None
+    expires: str | None = None
+    blocked_by: str | None = None
 
 
 def _default_registry_path() -> Path:
@@ -69,9 +71,7 @@ def load_suppressions(path: Path | None = None) -> list[Suppression]:
         suppressed_date = entry.get("suppressed_date")
         reason = entry.get("reason")
         if not all([cve, package, suppressed_date, reason]):
-            raise ValueError(
-                f"Suppression entry missing required fields: {entry}"
-            )
+            raise ValueError(f"Suppression entry missing required fields: {entry}")
         result.append(
             Suppression(
                 cve=str(cve),
@@ -81,6 +81,8 @@ def load_suppressions(path: Path | None = None) -> list[Suppression]:
                 pinned_version=entry.get("pinned_version"),
                 osv_id=entry.get("osv_id"),
                 ci_flag=entry.get("ci_flag"),
+                expires=str(entry["expires"]) if entry.get("expires") else None,
+                blocked_by=entry.get("blocked_by"),
             )
         )
 
