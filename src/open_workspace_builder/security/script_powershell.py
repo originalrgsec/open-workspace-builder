@@ -6,15 +6,15 @@ import re
 
 from open_workspace_builder.security.script_files import (
     INTERPRETER,
-    MAX_LINE,
     Command,
     Commands,
     operand_of,
     plain_word,
     program_name,
+    shown_line,
     split_commands,
 )
-from open_workspace_builder.security.script_flow import Taint
+from open_workspace_builder.security.script_flow import Budget, Taint
 
 _PS_DOWNLOADERS = frozenset(
     {"iwr", "irm", "invoke-webrequest", "invoke-restmethod", "start-bitstransfer", "curl", "wget"}
@@ -22,6 +22,8 @@ _PS_DOWNLOADERS = frozenset(
 )
 _PS_OUTPUT = re.compile(r"^-(?:o|out|outf\w*|destination|dest|-output)(?::(.+))?$")
 _PS_WRITERS = frozenset({"out-file", "set-content", "add-content", "sc", "tee-object"})
+_PS_SWITCHES = frozenset({"-force", "-append", "-nonewline", "-noclobber", "-passthru", "-confirm"})
+_PS_PATHS = frozenset({"-path", "-literalpath", "-pspath", "-filepath"})
 _PS_READERS = frozenset({"get-content", "gc", "cat", "type"})
 _PS_STARTERS = frozenset({"start-process", "saps", "start", "invoke-item", "ii", "import-module"})
 _PS_DOWNLOAD_FILE = re.compile(r"\.downloadfile\w{0,12}\(([^\n]{0,400}?)\)(?=\s*(?:;|$|\}|\)|\|))")
@@ -36,18 +38,18 @@ _PS_READ_ALL = re.compile(r"\[(?:system\.)?io\.file\]::readall\w{4,5}\(([^()\n]{
 _PS_RUNS_TEXT = re.compile(r"(?<![\w-])(?:iex|invoke-expression)(?![\w-])|\[scriptblock\]::create")
 
 
-def powershell_runs_file(text: str, taints: list[Taint]) -> int | None:
+def powershell_runs_file(text: str, taints: list[Taint], budget: Budget) -> int | None:
     """Position of the command that runs a downloaded or decoded file."""
-    state = Commands()
+    state = Commands(text, budget)
     position = 0
     lines: list[tuple[int, str, list[Command]]] = []
     for line in text.split("\n"):
         shown = _PS_JOIN.sub(
             lambda m: f"{m.group(1)}/{m.group(2)}".replace('"', "").replace("'", ""),
-            line[:MAX_LINE],
+            shown_line(line, budget),
         )
         if shown.strip():
-            lines.append((position, shown, split_commands(shown, True)))
+            lines.append((position, shown, split_commands(shown, budget, True)))
         position += len(line) + 1
     for position, line, commands in lines:
         given = re.match(
@@ -83,25 +85,38 @@ def _collect_powershell(
         if any(t.holds(start, end) for t in taints):
             state.add_file(match.group(1))
     fetched = False
+    end = position + len(line)
+    holds = len(commands) > 1 and any(t.holds(position, end) for t in taints)
+    used = holds or any(next(t.uses(position, end), None) is not None for t in taints)
     for command in commands:
         words = command.words[2:] if command.words[1:2] == ["="] else command.words
         if not words:
             continue
-        fetched = fetched or words[0] in _PS_DOWNLOADERS
-        fetched = fetched or any(
-            t.holds(position, position + min(len(line), 400)) for t in taints if len(commands) > 1
-        )
+        fetched = fetched or holds or words[0] in _PS_DOWNLOADERS
         for word, following in zip(words[1:], [*words[2:], ""]):
             output = _PS_OUTPUT.match(word)
             if output and words[0] in _PS_DOWNLOADERS:
                 state.add_file(output.group(1) or following)
-        if fetched and command.piped_into and words[0] in _PS_WRITERS:
-            plain = [w for w in words[1:] if not w.startswith("-")]
-            if plain:
-                state.add_file(plain[0])
+        if words[0] in _PS_WRITERS and (used or (fetched and command.piped_into)):
+            state.add_file(_written_path(words[1:]))
         if fetched:
             for word in Commands.redirected(Command(words)):
                 state.add_file(word)
+
+
+def _written_path(arguments: list[str]) -> str:
+    """The file that Set-Content or Out-File is given, by name or by position."""
+    first, index = "", 0
+    while index < len(arguments):
+        word, _, joined = arguments[index].partition(":")
+        if not word.startswith("-"):
+            first = first or arguments[index]
+        elif word in _PS_PATHS:
+            return joined or "".join(arguments[index + 1 : index + 2])
+        elif word not in _PS_SWITCHES and not joined:
+            index += 1
+        index += 1
+    return first
 
 
 def _powershell_runs(state: Commands, command: Command) -> bool:

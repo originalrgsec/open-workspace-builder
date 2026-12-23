@@ -130,7 +130,7 @@ class TestConfirmation:
 
 @pytest.fixture()
 def layer3_can_run() -> Iterator[None]:
-    with patch("open_workspace_builder.cli._layer3_unavailable_reason", return_value=None):
+    with patch("open_workspace_builder.config.layer3_unavailable_reason", return_value=None):
         yield
 
 

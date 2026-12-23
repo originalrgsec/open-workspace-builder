@@ -74,7 +74,7 @@ These rules find known shapes. An author who knows them can avoid them, so read 
 
 ### Content provenance
 
-When OWB pulls content from upstream sources (`owb update`), every file runs through the three-layer security scanner. The reputation ledger tracks source history: how many updates have been clean, how many have been flagged, and what the overall trust posture of each source is. Sources that exceed a flag threshold are recommended for removal.
+When OWB pulls content from upstream sources (`owb update`), the security scanner checks every file before it is accepted. Layers 1 and 2 always run. Layer 3 runs if you [configured it](security.md#layer-3-semantic-analysis); if it cannot, the command says so and exits 1. `owb ecc update` runs Layer 1 only for the trusted Everything Claude Code repository, and says so. The reputation ledger tracks source history: how many updates have been clean, how many have been flagged, and what the overall trust posture of each source is. Sources that exceed a flag threshold are recommended for removal.
 
 ### AI extension SBOMs
 

@@ -6,12 +6,13 @@ import re
 
 from open_workspace_builder.security.script_files import (
     INTERPRETER,
+    MAX_LINE,
     Commands,
     operand_of,
     program_index,
     program_name,
 )
-from open_workspace_builder.security.script_flow import Script, Taint
+from open_workspace_builder.security.script_flow import Call, Key, Script, Taint
 
 _WRITE = re.compile(
     r"(\bPath\([^()\n]{1,200}\)|\b[A-Za-z_]\w{0,60})\.write_(?:bytes|text)\s{0,4}(\()"
@@ -28,7 +29,15 @@ _WRITE_SYNC = re.compile(r"\bwriteFileSync\s{0,4}(\()")
 _RUN_PATH = re.compile(r"\b(?:runpy\.run_path|os\.startfile|os\.exec[lv]\w{0,2})\s{0,4}(\()")
 _EXECUTE_FILE = re.compile(r"(?:open|Path)\s{0,4}\(([^()\n]{1,200})\)\.read")
 _LITERAL = re.compile(r"^[rbfuRBFU]{0,2}([\"'`])(.*)\1$", re.DOTALL)
-_WRAPPED = re.compile(r"^(?:str|Path|pathlib\.Path|os\.fspath)\((.*)\)$", re.DOTALL)
+_WRAPPED = re.compile(
+    r"^(?:str|Path|pathlib\.Path|os\.fspath|(?:shlex\.)?split)\((.*)\)$", re.DOTALL
+)
+_FORMAT = re.compile(r"^[rbuRBU]{0,2}([\"'])(.*)\1\.format\((.*)\)$", re.DOTALL)
+_PLACE = re.compile(r"\{(\w{0,60})\}")
+_UNPACKED = re.compile(  # name, _ = urlretrieve(...)
+    r"(?<![\w.])([A-Za-z_]\w{0,60})\s{0,4},\s{0,4}\w{1,60}\s{0,4}\)?\s{0,4}=\s{0,4}(?:[\w.]{1,80}\.)?$"
+)
+_SPACE = re.compile(r"\s*")
 _ATTRIBUTE = re.compile(r"^([A-Za-z_]\w{0,60})((?:\.\w{1,60}){1,3})$")
 _PLAIN_NAME = re.compile(r"^[A-Za-z_]\w{0,60}$")
 _JOINED_NAME = re.compile(r"[\"']\s{0,4}[+%]\s{0,4}\(?\s{0,4}(?:str\()?([A-Za-z_]\w{0,60})\)?")
@@ -41,13 +50,15 @@ class _Calls:
     def __init__(self, script: Script, taints: list[Taint]) -> None:
         self.script = script
         self.taints = taints
-        self.state = Commands()
+        self.state = Commands(script.text, script.budget)
+        self.lists: dict[Key, list[int]] = {}  # cmd = ["sh", x]: where each list opens
         self.written: dict[int, set[int]] = {}  # function: parameters that name a file
         self.started: dict[int, set[int]] = {}
 
     def word(self, start: int, end: int) -> str:
-        """An expression as a command would show it: text, or ``$name@scope``."""
-        text = self.script.text[start : min(end, start + 1000)]
+        """An expression as a command would show it: text, or ``$name__scope``."""
+        text = self.script.budget.cut(self.script.text[start:end], MAX_LINE)
+        self.script.spend(5 + len(text) // 50)
         start += len(text) - len(text.lstrip())
         text = text.strip()
         keyword = re.match(r"[A-Za-z_]\w{0,60}\s{0,4}=\s{0,4}(?!=)", text)
@@ -67,6 +78,9 @@ class _Calls:
         def named(match: re.Match[str]) -> str:
             return self._variable(match.group(1), start)
 
+        formatted = _FORMAT.match(text)
+        if formatted:
+            return self._format(formatted, start)
         added = _JOINED_NAME.search(text)
         if added:  # "sh " + p, or "sh %s" % p
             before = text[: added.start()].lstrip("rbfuRBFU").strip("\"'")
@@ -78,6 +92,26 @@ class _Calls:
             return _FORMATTED.sub(named, inner) if text[0] in "fF`" else inner
         return "?"
 
+    def _format(self, match: re.Match[str], start: int) -> str:
+        """``"sh {}".format(p)``; an argument that is not a name or text becomes ``?``."""
+        given = [a.strip() for a in match.group(3).split(",")]
+        named = dict(a.split("=", 1) for a in given if re.match(r"\w+=(?!=)", a))
+        order = iter(given)
+
+        def filled(place: re.Match[str]) -> str:
+            key = place.group(1)
+            if key.isdigit():
+                value = given[int(key)] if len(key) < 4 and int(key) < len(given) else "?"
+            else:
+                value = named.get(key, "?") if key else next(order, "?")
+            value = value.strip()
+            if _PLAIN_NAME.match(value):
+                return self._variable(value, start)
+            text = _LITERAL.match(value)
+            return text.group(2) if text else "?"
+
+        return _PLACE.sub(filled, match.group(2))
+
     def _variable(self, name: str, position: int) -> str:
         scope, name = self.script.key(name, position)
         return f"${name}" if scope is None else f"${name}__{scope}"
@@ -86,9 +120,11 @@ class _Calls:
         end = self.script.closes.get(opened)
         if end is None:
             return []
-        starts = [opened + 1, *(c + 1 for c in self.script.commas.get(opened, [])[:20])]
+        starts = [opened + 1, *(c + 1 for c in self.script.commas.get(opened, []))]
         ends = [s - 1 for s in starts[1:]] + [end]
         self.script.spend(len(starts))
+        if len(starts) > 1 and not self.script.text[starts[-1] : end].strip():
+            starts, ends = starts[:-1], ends[:-1]  # a comma after the last one
         return list(zip(starts, ends))
 
     def _keyword(self, opened: int, name: str, index: int) -> tuple[int, int] | None:
@@ -122,11 +158,19 @@ class _Calls:
     def collect(self) -> None:
         script, text = self.script, self.script.text
         for position, name, start, end in script.assignments:
+            opened = self._space(start)
+            if text[opened : opened + 1] in ("[", "("):
+                self.lists.setdefault(script.key(name, position), []).append(opened)
+            if end - start > MAX_LINE:
+                continue  # text this long is no file name or command
             word = self.word(start, end)
-            if word != "?" and len(word) < 300:
+            if word != "?":
                 self.state.known.setdefault(self._variable(name, position), word)
         for match in _RETRIEVE.finditer(text):
             self._write(self._keyword(match.start(1), "filename", 1))
+            unpacked = _UNPACKED.search(text, max(0, match.start() - 220), match.start())
+            if unpacked:
+                self.state.add_file(self._variable(unpacked.group(1), unpacked.start(1)))
         for match in _WRITE.finditer(text):
             if self._fetched(match.end(), script._after_brackets(match.start(2))):
                 self._write((match.start(1), match.end(1)))
@@ -135,14 +179,28 @@ class _Calls:
             if len(arguments) > 1 and self._fetched(*arguments[1]):
                 self._write(arguments[0])
         self._collect_open_files()
-        for _ in range(2):
+        before = -1
+        while before != sum(map(len, self.written.values())):  # helpers that call helpers
+            before = sum(map(len, self.written.values()))
             for call in script.calls:
-                numbers = {n for i in call.targets for n in self.written.get(i, ())}
+                numbers = self._numbers(self.written, call)
                 if numbers and call.opened is not None:
                     function = script.functions[call.targets[0]]
                     for span in self._arguments(call.opened):
                         if script.parameter(function, call, span[1]) in numbers:
                             self._write(span)
+
+    def _numbers(self, table: dict[int, set[int]], call: Call) -> set[int]:
+        found: set[int] = set()
+        for index in call.targets:
+            self.script.spend(1 + len(table.get(index, ())))
+            found |= table.get(index, set())
+        return found
+
+    def _space(self, start: int) -> int:
+        """The first position from here that is not white space."""
+        space = _SPACE.match(self.script.text, start)
+        return space.end() if space else start
 
     def _collect_open_files(self) -> None:
         script, text = self.script, self.script.text
@@ -181,38 +239,41 @@ class _Calls:
             ):
                 if key in temporary:
                     self.state.add_file(temporary[key])
-                for span in spans[:10]:
+                for span in spans:
                     self._write(span)
         for match in _COPY.finditer(text):
             arguments = self._arguments(match.start(1))
             if len(arguments) > 1 and self._fetched(*arguments[0]):
                 target = text[arguments[1][0] : arguments[1][1]].strip()
-                for span in handles.get(script.key(target, arguments[1][0] + 1), [])[:10]:
+                for span in handles.get(script.key(target, arguments[1][0] + 1), []):
                     self._write(span)
 
-    def _words(self, start: int, end: int) -> list[str]:
-        """The command given to a call that starts a program."""
+    def _words(self, start: int) -> list[list[str]]:
+        """The commands that a call can start: several if a name was given several lists."""
         script = self.script
         opened = start - 1
         arguments = self._arguments(opened)
         if not arguments:
             return []
-        first = arguments[0][0]
-        bracket = (
-            first
-            + len(script.text[first : first + 200])
-            - len(script.text[first : first + 200].lstrip())
-        )
+        bracket = self._space(arguments[0][0])
+        keyword = re.compile(r"args\s{0,4}=\s{0,4}(?!=)").match(script.text, bracket)
+        bracket = keyword.end() if keyword else bracket
         if script.text[bracket : bracket + 1] in ("[", "("):
-            return [self.word(*span) for span in self._arguments(bracket)]
+            return [[self.word(*span) for span in self._arguments(bracket)]]
         words = [self.word(*arguments[0])]
+        name = script.text[bracket : arguments[0][1]].strip() if words[0][:1] == "$" else ""
+        found = []
+        for opened in self.lists.get(script.key(name, bracket), []) if name else []:
+            found.append([self.word(*span) for span in self._arguments(opened)])
+        if " " in self.state.known.get(words[0], ""):  # cmd = "sh x"
+            found.append([self.state.known[words[0]]])
+        if found:
+            return found
         if len(arguments) > 1:  # spawn('sh', ['x'])
-            second = arguments[1][0]
-            while second < arguments[1][1] and script.text[second].isspace():
-                second += 1
+            second = self._space(arguments[1][0])
             if script.text[second : second + 1] == "[":
                 words += [self.word(*span) for span in self._arguments(second)]
-        return words
+        return [words]
 
     def find(self) -> int | None:
         script = self.script
@@ -220,11 +281,11 @@ class _Calls:
         for sink in script.sinks:
             if sink.feeds:
                 continue
-            read = _EXECUTE_FILE.search(script.text, sink.start, min(sink.end, sink.start + 400))
+            script.spend(1 + min(sink.end - sink.start, 2_000) // 20)
+            read = _EXECUTE_FILE.search(script.text, sink.start, min(sink.end, sink.start + 2_000))
             if sink.word in ("exec", "eval") and read:
                 self.state.add_words(sink.at, [".", self.word(*read.span(1))])
-            words = self._words(sink.start, sink.end)
-            if words:
+            for words in self._words(sink.start):
                 self.state.add_words(sink.at, words)
                 self._note_started(words)
         for match in _RUN_PATH.finditer(script.text):
@@ -232,7 +293,7 @@ class _Calls:
             if arguments:
                 self.state.add_words(match.start(), [".", self.word(*arguments[0])])
         for call in script.calls:
-            numbers = {n for i in call.targets for n in self.started.get(i, ())}
+            numbers = self._numbers(self.started, call)
             if numbers and call.opened is not None:
                 function = script.functions[call.targets[0]]
                 for span in self._arguments(call.opened):

@@ -12,10 +12,11 @@ from click.testing import CliRunner
 from open_workspace_builder.cli import _find_content_root, owb
 from open_workspace_builder.config import Config, ModelsConfig, load_config, selected_layers
 from open_workspace_builder.engine.builder import WorkspaceBuilder
+from open_workspace_builder.engine.differ import DiffReport
 from open_workspace_builder.security.scanner import Scanner
 from open_workspace_builder.wizard.setup import _write_config_yaml
 
-_REASON = "open_workspace_builder.cli._layer3_unavailable_reason"
+_REASON = "open_workspace_builder.config.layer3_unavailable_reason"
 
 
 def _target(tmp_path: Path) -> Path:
@@ -182,6 +183,11 @@ class TestMcp:
             is_error, data, _ = self._call(_target(tmp_path), confirmed=True)
         assert (is_error, data["incomplete"]) == (True, True)
 
+    def test_no_layers_is_not_clean(self, tmp_path: Path) -> None:
+        error, result, _ = self._call(_target(tmp_path), configured=())
+        assert error and result["incomplete"]
+        assert "No layers ran" in result["error"]
+
     def test_not_configured_runs_layers_1_and_2(self, tmp_path: Path) -> None:
         with patch("open_workspace_builder.config.load_config", return_value=Config()):
             is_error, data, _ = self._raw(_target(tmp_path))
@@ -219,7 +225,7 @@ _NOT_CONFIGURED = "Layer 3 (semantic) is not configured; running Layers 1-2."
         ("models:\n  security_scan: ''\n", (1, 2)),
         ("models:\n  classify: test/model\n", (1, 2)),
         ("models:\n  security_scan: test/model\n", (1, 2, 3)),
-        ("models:\n  security_scan_cross_file: test/model\n", (1, 2, 3)),
+        ("models:\n  security_scan_cross_file: test/model\n", (1, 2)),
         ("security:\n  scanner_layers: [1, 2, 3]\n", (1, 2, 3)),
         ("security:\n  scanner_layers: [3]\n", (3,)),
         ("models:\n  security_scan: test/model\nsecurity:\n  scanner_layers: [1, 2]\n", (1, 2)),
@@ -267,6 +273,12 @@ def test_not_configured_is_said_once_and_is_complete(tmp_path: Path) -> None:
 def test_choosing_layers_1_and_2_says_nothing(tmp_path: Path) -> None:
     assert "Layer 3" not in _scan_plain(tmp_path, "", "--layers", "1,2").output
     assert "Layer 3" not in _scan_plain(tmp_path, "  scanner_layers: [1, 2]\n").output
+
+
+def test_no_layers_is_not_clean(tmp_path: Path) -> None:
+    result = _scan_plain(tmp_path, "  scanner_layers: []\n")
+    assert result.exit_code == 1, result.output
+    assert "no layers ran" in result.output
 
 
 def test_model_without_the_package_is_incomplete(tmp_path: Path) -> None:
@@ -330,6 +342,15 @@ class TestMigrate:
         assert "will NOT run: no model" in result.output
         assert "INCOMPLETE" in result.output
 
+    def test_up_to_date_is_complete_without_layer3(self, tmp_path: Path) -> None:
+        with patch(
+            "open_workspace_builder.engine.migrator.diff_workspace",
+            return_value=DiffReport(),
+        ):
+            result, _ = self._migrate(tmp_path, _CHOSEN, reason="no model")
+        assert result.exit_code == 0, result.output
+        assert "INCOMPLETE" not in result.output
+
     def test_stops_at_the_model_limit_and_says_so(self, tmp_path: Path) -> None:
         result, calls = self._migrate(
             tmp_path,
@@ -338,3 +359,121 @@ class TestMigrate:
         assert (result.exit_code, calls) == (1, 1), result.output
         assert "INCOMPLETE" in result.output
         assert "Layer 3 limit" in result.output
+
+
+_MODEL = "models:\n  security_scan: test/model\n"
+_CHOSEN = "security:\n  scanner_layers: [1, 2, 3]\n"
+_CLEAN = '{"verdict": "clean", "flags": []}'
+_OTHER_ECC = "https://git.example.invalid/ecc"
+_TRUSTED_ECC = "https://github.com/affaan-m/everything-claude-code"
+
+
+class _UpdateCase:
+    """Run an update command against a fake upstream with two harmless files."""
+
+    command: list[str]
+
+    def _upstream(self, target: Path) -> None:
+        (target / "agents").mkdir(parents=True)
+        for name in ("a.md", "b.md"):
+            (target / "agents" / name).write_text(f"# Plain {name}\n", encoding="utf-8")
+
+    def _update(self, tmp_path: Path, text: str, *, reason=None, answer=_CLEAN, error=None,
+                url: str = _OTHER_ECC):  # fmt: skip
+        vendor = tmp_path / "vendor" / "ecc"
+        vendor.mkdir(parents=True)
+        (vendor / ".upstream-meta.json").write_text(json.dumps({"repo_url": url}))
+        config = tmp_path / "c.yaml"
+        config.write_text(
+            f"{text}sources:\n  ecc:\n    repo_url: {url}\n    patterns: ['agents/*.md']\n",
+            encoding="utf-8",
+        )
+        loaded = load_config(str(config))
+        with (
+            patch(_REASON, return_value=reason),
+            patch("open_workspace_builder.cli.load_config", return_value=loaded),
+            patch("open_workspace_builder.cli._find_content_root", return_value=tmp_path),
+            patch(
+                "open_workspace_builder.security.reputation.ReputationLedger.record_event"
+            ) as recorded,
+            patch(
+                "open_workspace_builder.security.reputation.ReputationLedger.check_threshold",
+                return_value=False,
+            ),
+            patch(
+                "open_workspace_builder.sources.updater._clone_or_fetch",
+                side_effect=lambda _url, _pin, target: self._upstream(target),
+            ),
+            patch(
+                "open_workspace_builder.engine.ecc_update.fetch_upstream",
+                side_effect=lambda _vendor, target: self._upstream(target) or "abc",
+            ),
+            patch(
+                "open_workspace_builder.llm.backend.ModelBackend.completion",
+                return_value=answer,
+                side_effect=error,
+            ) as completion,
+        ):
+            result = CliRunner().invoke(owb, [*self.command, "--accept-all"])
+        self.recorded = [c.args[0].disposition for c in recorded.call_args_list]
+        log = vendor / ".update-log.jsonl"
+        self.log = json.loads(log.read_text()) if log.exists() else {}
+        return result, completion.call_count
+
+    def test_not_configured(self, tmp_path: Path) -> None:
+        result, calls = self._update(tmp_path, "")
+        assert (result.exit_code, calls) == (0, 0), result.output
+        assert result.output.count(_NOT_CONFIGURED) == 1
+        assert "2 accepted" in result.output
+
+    def test_runs_when_configured(self, tmp_path: Path) -> None:
+        result, calls = self._update(tmp_path, _MODEL)
+        assert (result.exit_code, calls) == (0, 2), result.output
+        assert "Layer 3" not in result.output
+        assert self.log["layer3_not_run"] is None
+
+    def test_cannot_run_is_incomplete(self, tmp_path: Path) -> None:
+        result, calls = self._update(tmp_path, _CHOSEN, reason="no model")
+        assert (result.exit_code, calls) == (1, 0), result.output
+        assert "will NOT run: no model" in result.output
+        assert "INCOMPLETE" in result.output
+        assert self.log["layer3_not_run"] == "no model"
+
+    def test_stops_at_the_model_limit_and_says_so(self, tmp_path: Path) -> None:
+        result, calls = self._update(tmp_path, f"{_MODEL}security:\n  scan_max_semantic_files: 1\n")
+        assert (result.exit_code, calls) == (1, 1), result.output
+        assert "Layer 3 limit" in result.output
+
+    def test_a_failing_model_is_incomplete_and_blocks(self, tmp_path: Path) -> None:
+        result, _ = self._update(tmp_path, _MODEL, error=RuntimeError)
+        assert result.exit_code == 1, result.output
+        assert "2 blocked" in result.output
+        assert "confirmed_malicious" not in self.recorded
+
+    def test_layers_1_and_2_always_run(self, tmp_path: Path) -> None:
+        with patch(
+            "open_workspace_builder.security.patterns.check_patterns", return_value=[]
+        ) as patterns:
+            self._update(tmp_path, "security:\n  scanner_layers: [1]\n")
+        assert patterns.call_count == 2
+
+
+class TestSourceUpdate(_UpdateCase):
+    command = ["update", "ecc"]
+
+
+class TestEccUpdate(_UpdateCase):
+    command = ["ecc", "update"]
+
+    def test_trusted_source_says_what_did_not_run(self, tmp_path: Path) -> None:
+        result, calls = self._update(tmp_path, _MODEL, url=_TRUSTED_ECC)
+        assert (result.exit_code, calls) == (0, 0), result.output
+        assert "Layers 2 and 3 did not run" in result.output
+
+    def test_config_can_withdraw_trust(self, tmp_path: Path) -> None:
+        text = f"{_MODEL}security:\n  trusted_upstream_urls: []\n"
+        assert self._update(tmp_path, text, url=_TRUSTED_ECC)[1] == 2
+
+    def test_config_cannot_add_trust(self, tmp_path: Path) -> None:
+        text = f"{_MODEL}security:\n  trusted_upstream_urls: ['{_OTHER_ECC}']\n"
+        assert self._update(tmp_path, text)[1] == 2

@@ -38,7 +38,7 @@ owb migrate ./workspace --accept-all  # batch mode
 owb migrate ./workspace --dry-run     # preview without writing
 ```
 
-Files that fail the security scanner are blocked from migration, and the exit code is 2. It is 1 if Layer 3 is [configured](#owb-security-scan) but did not check every file.
+Files that fail the security scanner are blocked from migration, and the exit code is 2. It is 1 if Layer 3 is [configured](#owb-security-scan) but did not check every file that needed it.
 
 ## `owb security scan`
 
@@ -133,6 +133,8 @@ owb ecc update                    # backward-compatible alias
 owb ecc update --accept-all       # auto-accept clean files
 owb ecc status                    # show pinned commit, flag history
 ```
+
+Both update commands exit 1 if Layer 3 is [configured](#owb-security-scan) but did not check every file. `owb ecc update` runs Layer 1 only for the trusted Everything Claude Code repository, and says so.
 
 ## `owb eval`
 

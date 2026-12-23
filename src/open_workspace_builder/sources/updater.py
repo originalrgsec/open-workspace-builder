@@ -33,6 +33,7 @@ class UpdateSummary:
     files_warned: tuple[str, ...]
     audit_verdict: str
     reputation_blocked: bool = False
+    layer3_not_run: str | None = None  # why Layer 3 was selected but missed files
 
 
 class SourceUpdater:
@@ -89,6 +90,8 @@ class SourceUpdater:
                 reputation_blocked=True,
             )
 
+        from open_workspace_builder.security.install_scan import layer3_gap
+
         source_config = self._discovery.get_config(source_name)
 
         # OWB-SEC-005: validate repo_url against the project-wide scheme
@@ -125,6 +128,7 @@ class SourceUpdater:
                     files_blocked=tuple(f.relative_path for f in discovered),
                     files_warned=(),
                     audit_verdict=audit_result.verdict.value,
+                    layer3_not_run=layer3_gap(self._scanner),
                 )
 
             # Identify warned files from audit (quarantined)
@@ -185,7 +189,13 @@ class SourceUpdater:
 
                 # Update metadata
                 _write_update_metadata(
-                    vendor_dir, source_name, source_config.pin, accepted, rejected, blocked_paths
+                    vendor_dir,
+                    source_name,
+                    source_config.pin,
+                    accepted,
+                    rejected,
+                    blocked_paths,
+                    layer3_gap(self._scanner),
                 )
 
         return UpdateSummary(
@@ -195,6 +205,7 @@ class SourceUpdater:
             files_blocked=tuple(blocked_paths),
             files_warned=tuple(warned_paths),
             audit_verdict=audit_result.verdict.value,
+            layer3_not_run=layer3_gap(self._scanner),
         )
 
 
@@ -231,6 +242,7 @@ def _write_update_metadata(
     accepted: list[str],
     rejected: list[str],
     blocked: list[str],
+    layer3_not_run: str | None = None,
 ) -> None:
     """Write update log and metadata."""
     log_entry = {
@@ -240,6 +252,7 @@ def _write_update_metadata(
         "files_accepted": accepted,
         "files_rejected": rejected,
         "files_blocked": blocked,
+        "layer3_not_run": layer3_not_run,
     }
     log_path = vendor_dir / ".update-log.jsonl"
     log_path.parent.mkdir(parents=True, exist_ok=True)

@@ -27,6 +27,16 @@ def load_script(name: str) -> ModuleType:
     return module
 
 
+@pytest.fixture(autouse=True)
+def isolated_home(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """Give each test an empty home folder, so no test reads or changes the user's own."""
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
 @pytest.fixture
 def tmp_target(tmp_path: Path) -> Path:
     """Return a temporary target directory for workspace builds."""

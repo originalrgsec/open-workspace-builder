@@ -11,8 +11,8 @@ read this file to absorb breaking changes in their next sprint.
 
 - **Before:** `(1, 2, 3)`, whether or not a model was configured.
 - **After:** `None` means that the user did not choose. `config.selected_layers(config)`
-  gives the layers to run: the chosen ones, or 1, 2 and 3 if `models.security_scan` or
-  `models.security_scan_cross_file` is set, or 1 and 2. `Scanner()` without layers runs
+  gives the layers to run: the chosen ones, or 1, 2 and 3 if `models.security_scan` is
+  set, or 1 and 2. `config.layer3_unavailable_reason(config)` says why Layer 3 cannot run. `Scanner()` without layers runs
   1 and 2, and 3 if it is given a `backend`.
 
 **Consumer impact:** code that reads `scanner_layers` has to call `selected_layers`.
@@ -32,6 +32,21 @@ layer 3 has chosen Layer 3.
 Before, it selected Layer 3 and never ran it. If Layer 3 is configured but does not
 check every file, `MigrateReport.layer3_not_run` gives the reason and the command
 exits 1.
+
+### Changed: `owb update` and `owb ecc update` run Layer 3 when it is configured
+
+- **Before:** `owb update` always ran Layers 1 and 2, and `owb ecc update` did not read
+  the configuration.
+- **After:** both run the configured layers, and always 1 and 2. If Layer 3 is configured
+  but does not check every file, they exit 1. The reason is in `UpdateSummary.layer3_not_run`
+  and in `layer3_not_run` in `.update-log.jsonl`. `owb ecc update` still runs only Layer 1
+  for the trusted repository, and now says so. The configuration can take that trust away
+  and cannot give it to another repository.
+
+A file that is blocked only because the model failed is recorded in the reputation ledger
+as `unreviewed`, not as `confirmed_malicious`. `security.install_scan.InstallScanner` is
+the scanner that all three install commands use. `run_update` without a scanner still runs
+Layers 1 and 2.
 
 ### Changed: MCP tool `owb_security_scan`
 

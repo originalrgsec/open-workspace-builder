@@ -155,14 +155,17 @@ def create_server() -> FastMCP:
         L1+L2 run by default, and L3 if it is configured. L3 costs tokens and needs confirmation.
         If L3 is selected and cannot run, the result is incomplete and not clean.
         """
-        from open_workspace_builder.cli import _layer3_unavailable_reason
-        from open_workspace_builder.config import load_config, selected_layers
+        from open_workspace_builder.config import (
+            layer3_unavailable_reason,
+            load_config,
+            selected_layers,
+        )
         from open_workspace_builder.security.scanner import scan_limits
 
         config = load_config()
         security_config = config.security
         effective_layers = tuple(layers) if layers else selected_layers(config)
-        unavailable = _layer3_unavailable_reason(config) if 3 in effective_layers else None
+        unavailable = layer3_unavailable_reason(config) if 3 in effective_layers else None
         runs_layer3 = 3 in effective_layers and unavailable is None
 
         # L3 confirmation gate
@@ -218,7 +221,7 @@ def create_server() -> FastMCP:
             result = {"type": "directory_scan", **_serialize_scan_report(report)}
             incomplete = report.incomplete
 
-        incomplete = incomplete or unavailable is not None
+        incomplete = incomplete or unavailable is not None or not effective_layers
         result["incomplete"] = incomplete
         result["layer3_not_run"] = unavailable
         if incomplete:
@@ -228,6 +231,8 @@ def create_server() -> FastMCP:
             )
             if unavailable is not None:
                 result["error"] += f" Layer 3 was selected but did not run: {unavailable}."
+            if not effective_layers:
+                result["error"] += " No layers ran, because security.scanner_layers is empty."
 
         # Note L3 availability if not used
         if 3 not in effective_layers:

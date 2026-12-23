@@ -18,8 +18,6 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 MAX_STEPS = 3_000_000
-_MAX_NAMES = 40  # names read in one value or argument list
-_ROUNDS = 4  # helpers that call helpers
 
 SHELL_NAME = r"(?:ba|z|da|k|fi|a|c|tc)?sh"
 _NAME = re.compile(r"[A-Za-z_]\w*")
@@ -52,14 +50,15 @@ _ASSIGNMENT = re.compile(
 )
 _LOOP = re.compile(
     r"\b(?:for|foreach)\s{0,4}\(?\s{0,4}(?:const\s|let\s|var\s)?\s{0,4}\$?([A-Za-z_]\w{0,60})"
-    r"\s{1,4}(?:in|of)\s([^;\n]{1,300})"
+    r"\s{1,4}(?:in|of)\s([^;\n]+)"
 )
 _WITH = re.compile(r"\)\s{1,4}as\s{1,4}([A-Za-z_]\w{0,60})")
 _DECLARED = re.compile(r"\b(?:const|let|var)\s{1,4}$")
-_RETURN = re.compile(r"\breturn\b([^;\n]{1,2000})")
-_PS_OUTPUT = re.compile(r"(?:^|[{;])[ \t]{0,80}((?:\[|\$|\()[^;\n]{1,2000})", re.MULTILINE)
+_RETURN = re.compile(r"\breturn\b([^;\n]+)")
+_PS_OUTPUT = re.compile(r"(?:^|[{;])[ \t]{0,80}((?:\[|\$|\()[^;\n]+)", re.MULTILINE)
 _CALL = re.compile(r"(?<![\w$])([A-Za-z_]\w{0,60})\s{0,4}\(")
 _PS_CALL = re.compile(r"(?<![\w$.-])([a-z_][\w-]{0,60})[ \t]{1,4}(?=([^\n;|]{1,400}))")
+_PS_MORE = re.compile(r"[^\n;|]")
 _LEADING = re.compile(
     r"\s{0,4}(?:(?:await|String|str|bytes)\b[\s(]{0,4})?(?:-join\s{1,4})?(?:\[[\w.]{1,40}(?:\[\])?\]\s{0,4})?"
     r"(?:[\"'(]{0,3}\$\{?)?([A-Za-z_]\w{0,60})"
@@ -80,6 +79,7 @@ _COMPARED = re.compile(
 )
 _AS_DATA = re.compile(r"\b(?:input|env)\s*[=:][^,]*$")
 _MAX_DATA_CHARS = 200
+_MAX_SHOWN = 2_000  # characters of one call that are searched for an interpreter
 
 DECODED = re.compile(
     r"\batob\(|\bBuffer\.from\((?:(?!Buffer\.from\()[^;\n])*['\"](?:base64|hex)|b64decode\(|"
@@ -87,8 +87,16 @@ DECODED = re.compile(
 )
 DOWNLOADED = re.compile(
     r"\brequests\.(?:get|post)\(|\bhttpx\.(?:get|post)\(|\burlopen\(|(?<![\w.])fetch\(|"
-    r"\.DownloadString\("
+    r"\.DownloadString\(|\b(?:requests\.[Ss]ession|httpx\.Client)\(\)\.(?:get|post)\("
 )
+_SESSION = re.compile(
+    r"\b([A-Za-z_]\w{0,60})\s{0,4}=\s{0,4}(?:requests\.[Ss]ession|httpx\.Client)\(|"
+    r"\b(?:requests\.[Ss]ession|httpx\.Client)\([^()\n]{0,200}\)\s{1,4}as\s{1,4}([A-Za-z_]\w{0,60})"
+)
+_SESSION_CALL = re.compile(r"(?<![\w.])([A-Za-z_]\w{0,60})\.(?:get|post)\(")
+_IMPORTS_GET = re.compile(r"\bfrom\s{1,4}(?:requests|httpx)\s{1,4}import\b([^\n;]+)")
+_GET_AS = re.compile(r"\b(?:get|post)\b(?:\s{1,4}as\s{1,4}([A-Za-z_]\w{0,60}))?")
+_PLAIN_CALL = re.compile(r"(?<![\w.])([A-Za-z_]\w{0,60})\(")
 # PowerShell text is searched in lower case.
 DOWNLOADED_POWERSHELL = re.compile(
     r"\.download(?:string|data)\w{0,20}\(|"
@@ -132,6 +140,52 @@ _IMPORTS_RUN = re.compile(r"\bfrom\s{1,4}subprocess\s{1,4}import\b")
 
 class TooMuchWork(Exception):
     """The script needs more steps than one file is given."""
+
+
+class Budget:
+    """Counts the steps spent on one script, and notes if part of it was not read.
+
+    ``spend`` stops the work at once. ``dropped`` lets it go on, so that a finding in
+    the part that was read still counts, but the caller must report it.
+    """
+
+    def __init__(self) -> None:
+        self._steps = 0
+        self.dropped = False
+
+    def spend(self, steps: int = 1) -> None:
+        self._steps += steps
+        if self._steps > MAX_STEPS:
+            raise TooMuchWork
+
+    def cut(self, text: str, limit: int) -> str:
+        """The text up to the limit; a longer one is noted."""
+        if len(text) > limit:
+            self.dropped = True
+        return text[:limit]
+
+
+def decoded_at(text: str) -> list[int]:
+    """Where the script decodes something."""
+    return [m.start() for m in DECODED.finditer(text)]
+
+
+def downloaded_at(text: str, powershell: bool = False) -> list[int]:
+    """Where the script downloads something, also through an imported or renamed ``get``."""
+    pattern = DOWNLOADED_POWERSHELL if powershell else DOWNLOADED
+    found = {m.start() for m in pattern.finditer(text)}
+    if not powershell and ("requests" in text or "httpx" in text):
+        sessions = {m.group(1) or m.group(2) for m in _SESSION.finditer(text)}
+        if sessions:
+            found |= {m.start() for m in _SESSION_CALL.finditer(text) if m.group(1) in sessions}
+        names = {
+            m.group(1) or m.group()
+            for line in _IMPORTS_GET.finditer(text)
+            for m in _GET_AS.finditer(line.group(1))
+        }
+        if names:
+            found |= {m.start() for m in _PLAIN_CALL.finditer(text) if m.group(1) in names}
+    return sorted(found)
 
 
 @dataclass
@@ -178,7 +232,7 @@ def _params(text: str) -> list[str]:
     """Parameter names from the text between the brackets."""
     names: list[str] = []
     depth, piece = 0, ""
-    for char in text[:2000] + ",":
+    for char in text + ",":
         depth += (char in "([{") - (char in ")]}")
         if char == "," and depth <= 0:
             piece = re.sub(r"\[[^\]]{0,100}\]", " ", piece.split("=", 1)[0])
@@ -198,7 +252,8 @@ class Script:
         self.text = joined
         self.powershell = powershell
         self._javascript = javascript
-        self._steps = 0
+        self.budget = Budget()
+        self.spend = self.budget.spend
         self.closes: dict[int, int] = {}
         self.opens: dict[int, int] = {}
         self.commas: dict[int, list[int]] = {}
@@ -211,6 +266,7 @@ class Script:
         self.assignments = self._find_assignments()
         self._scope_names()
         self.by_name: dict[str, list[int]] = {}
+        self._by_parent: dict[str, dict[int | None, tuple[int, ...]]] = {}
         for index, function in enumerate(self.functions):
             if function.name:
                 self.by_name.setdefault(function.name, []).append(index)
@@ -220,11 +276,6 @@ class Script:
         self.sinks = self._find_sinks()
 
     # ── Reading the text ────────────────────────────────────────────────
-
-    def spend(self, steps: int = 1) -> None:
-        self._steps += steps
-        if self._steps > MAX_STEPS:
-            raise TooMuchWork
 
     def _read_brackets(self) -> None:
         stack: list[tuple[str, int]] = []
@@ -258,6 +309,11 @@ class Script:
         """Where a bracket ends; an unclosed one ends with its line."""
         return self.closes.get(opened, self.line_end(opened))
 
+    def _parameters_in(self, start: int, end: int) -> list[str]:
+        text = self.budget.cut(self.text[start:end], 4_000)
+        self.spend(1 + len(text) // 10)
+        return _params(text)
+
     def _find_functions(self) -> list[Function]:
         text = self.text
         found: list[Function] = []
@@ -265,25 +321,24 @@ class Script:
             found += self._indented_functions()
         for match in _FUNCTION.finditer(text):
             self.spend()
-            brace, params = match.start(2), ""
+            brace: int = match.start(2)
+            params: list[str] = []
             if match.group(2) == "(":
                 closed = self.closes.get(match.start(2))
                 body = _BODY.match(text, closed + 1) if closed is not None else None
                 if closed is None or body is None:
                     continue
-                params, brace = text[match.end() : min(closed, match.end() + 2000)], body.end() - 1
+                params, brace = self._parameters_in(match.end(), closed), body.end() - 1
             else:
                 param = _PS_PARAM.match(text, brace)
                 if param:
                     end = self._after_brackets(param.end() - 1)
-                    params = text[param.end() : min(end, param.end() + 2000)]
+                    params = self._parameters_in(param.end(), end)
             name = match.group(1)
             if not name:
                 before = _NAMED_BEFORE.search(text, max(0, match.start() - 80), match.start())
                 name = before.group(1) if before else ""
-            found.append(
-                Function(name, _params(params), match.start(), self._after_brackets(brace))
-            )
+            found.append(Function(name, params, match.start(), self._after_brackets(brace)))
         for match in _ARROW.finditer(text):
             self.spend()
             if match.group(2):
@@ -291,17 +346,17 @@ class Script:
                 arrow = _ARROW_BODY.match(text, closed + 1) if closed is not None else None
                 if closed is None or arrow is None:
                     continue
-                params = text[match.end() : min(closed, match.end() + 2000)]
+                params = self._parameters_in(match.end(), closed)
             else:
                 arrow = _ARROW_BODY.match(text, match.end() - 2)
-                params = match.group(3)
+                params = [match.group(3)]
                 if arrow is None:
                     continue
             if arrow.group(1):
                 end, expression = self._after_brackets(arrow.end() - 1), None
             else:
                 end, expression = self._value_end(arrow.end()), arrow.end()
-            found.append(Function(match.group(1), _params(params), match.start(), end, expression))
+            found.append(Function(match.group(1), params, match.start(), end, expression))
         for match in _LAMBDA.finditer(text):
             self.spend()
             end = self._value_end(match.end())
@@ -316,9 +371,9 @@ class Script:
                     continue
                 body = _BODY.match(text, closed + 1)
                 if body:
-                    params = text[match.end() : min(closed, match.end() + 2000)]
+                    params = self._parameters_in(match.end(), closed)
                     end = self._after_brackets(body.end() - 1)
-                    found.append(Function(match.group(1), _params(params), match.start(), end))
+                    found.append(Function(match.group(1), params, match.start(), end))
         return found
 
     def _value_end(self, start: int) -> int:
@@ -335,11 +390,10 @@ class Script:
         text = _SKIPPED_TEXT.sub(blank, self.text)
         found = {}
         for match in _DEF.finditer(text):
-            params = ""
+            params: list[str] = []
             if match.group(3):
-                end = self._after_brackets(match.start(3))
-                params = self.text[match.end() : min(end, match.end() + 2000)]
-            found[match.start()] = Function(match.group(2), _params(params), match.start(), 0)
+                params = self._parameters_in(match.end(), self._after_brackets(match.start(3)))
+            found[match.start()] = Function(match.group(2), params, match.start(), 0)
         functions: list[Function] = []
         open_functions: list[tuple[int, Function]] = []
         position = 0
@@ -432,6 +486,8 @@ class Script:
                 targets = self._targets(match.group(1), match.start())
                 if targets:
                     start, end = match.span(2)
+                    if end - start == 400 and _PS_MORE.match(self.text, end):
+                        self.budget.dropped = True
                     calls.append(Call(match.group(1), start, end, None, targets))
         return sorted(calls, key=lambda c: c.start)
 
@@ -442,14 +498,16 @@ class Script:
             return tuple(named)
         if not named:
             return ()
-        by_parent: dict[int | None, list[int]] = {}
-        for index in named[:_MAX_NAMES]:
-            self.spend()
-            by_parent.setdefault(self.functions[index].parent, []).append(index)
+        by_parent = self._by_parent.get(name)
+        if by_parent is None:
+            groups: dict[int | None, list[int]] = {}
+            for index in named:
+                groups.setdefault(self.functions[index].parent, []).append(index)
+            by_parent = self._by_parent[name] = {k: tuple(v) for k, v in groups.items()}
         for scope in self.enclosing(position):
             if scope in by_parent:
-                return tuple(by_parent[scope])
-        return tuple(by_parent.get(None, ()))
+                return by_parent[scope]
+        return by_parent.get(None, ())
 
     def _find_sinks(self) -> list[Sink]:
         sinks: list[Sink] = []
@@ -476,8 +534,8 @@ class Script:
                 end = min(self.line_end(start), self._after_brackets(start - 1))
             else:
                 end = self.line_end(start)
-            shown = text[start : min(end, start + _MAX_DATA_CHARS)]
-            sinks.append(Sink(match.start(), start, end, word, bool(_INTERPRETER.search(shown))))
+            interprets = self._interpreter_in(start, end) is not None
+            sinks.append(Sink(match.start(), start, end, word, interprets))
         processes: dict[Key, bool] | None = None
         for match in _FEED.finditer(text):
             self.spend()
@@ -507,15 +565,26 @@ class Script:
 
     def _reads_code(self, start: int, end: int) -> bool:
         """True if the program started here runs what it is given as input."""
-        shown = self.text[start : min(end, start + _MAX_DATA_CHARS)]
-        program = _INTERPRETER.search(shown)
-        return bool(program and not _RUNS_A_FILE.search(shown, program.end()))
+        program = self._interpreter_in(start, end)
+        return program is not None and not _RUNS_A_FILE.search(program.string, program.end())
+
+    def _interpreter_in(self, start: int, end: int) -> re.Match[str] | None:
+        """The first word that names an interpreter in a call."""
+        program = _INTERPRETER.search(self.text[start : min(end, start + _MAX_DATA_CHARS)])
+        if program is None and end - start > _MAX_DATA_CHARS:
+            shown = self.text[start : min(end, start + _MAX_SHOWN)]
+            self.spend(1 + len(shown) // 10)
+            program = _INTERPRETER.search(shown)
+            if program is None and end - start > _MAX_SHOWN:
+                self.budget.dropped = True
+        return program
 
     # ── Asking what happens to a value ──────────────────────────────────
 
     def names_in(self, start: int, end: int) -> Iterator[tuple[int, str]]:
         first = bisect_left(self._names, (start, ""))
-        for position, name in self._names[first : first + _MAX_NAMES]:
+        for index in range(first, len(self._names)):
+            position, name = self._names[index]
             if position >= end:
                 return
             self.spend()
@@ -523,10 +592,11 @@ class Script:
 
     def calls_in(self, start: int, end: int) -> Iterator[Call]:
         first = bisect_left(self._call_starts, start)
-        for call in self.calls[first : first + _MAX_NAMES]:
+        for index in range(first, len(self.calls)):
+            call = self.calls[index]
             if call.start >= end:
                 return
-            self.spend()
+            self.spend(1 + len(call.targets))
             yield call
 
     def argument(self, call: Call, position: int) -> int | None:
@@ -549,6 +619,7 @@ class Script:
 
     def _reaches(self, call: Call, position: int, kind: str) -> bool:
         """True if the called function executes, or passes on, this argument."""
+        self.spend(len(call.targets))
         for index in call.targets:
             function = self.functions[index]
             wanted = function.executes if kind == "executes" else function.passes
@@ -585,18 +656,24 @@ class Script:
         if self._is_data(sink.start, position):
             return sink.interpreter and self._reads_code(sink.start, sink.end)
         if downloaded or self.text[sink.start : sink.start + 20].lstrip().startswith("["):
-            shown = self.text[sink.start : min(position, sink.start + _MAX_DATA_CHARS)]
-            return sink.interpreter and bool(_CODE_OPTION.search(shown))
+            if not sink.interpreter:
+                return False
+            shown = self.text[sink.start : min(position, sink.start + _MAX_SHOWN)]
+            self.spend(1 + len(shown) // 10)
+            found = bool(_CODE_OPTION.search(shown))
+            if not found and position - sink.start > _MAX_SHOWN:
+                self.budget.dropped = True
+            return found
         return True
 
 
 class Taint:
     """Where values of one origin, decoded or downloaded, end up."""
 
-    def __init__(self, script: Script, origin: re.Pattern[str]) -> None:
+    def __init__(self, script: Script, origins: list[int], *, downloaded: bool = False) -> None:
         self.script = script
-        self.downloaded = origin is not DECODED
-        self._origins = [m.start() for m in origin.finditer(script.text)]
+        self.downloaded = downloaded
+        self._origins = origins  # sorted
         self.keys: set[Key] = set()
         self._producers: set[int] = set()
         if self._origins:
@@ -606,7 +683,7 @@ class Taint:
         script = self.script
         returned = _returned(script)
         _learn_parameters(script, returned)
-        for _ in range(_ROUNDS):
+        while True:  # until nothing new is found
             before = len(self.keys), len(self._producers)
             for position, name, start, end in script.assignments:
                 if self.holds(start, end):
@@ -644,8 +721,8 @@ class Taint:
                 if script._reaches(call, position, "passes"):
                     return True
         if self.keys:
-            shown = min(end, start + 2000)
-            for converted in _CONVERTED.finditer(script.text, start, shown):
+            script.spend((end - start) // 50)
+            for converted in _CONVERTED.finditer(script.text, start, end):
                 script.spend()
                 if self._named(converted.group(1), converted.start(1)):
                     return True
@@ -655,11 +732,11 @@ class Taint:
         """Positions in ``start:end`` where a value of this origin is used."""
         script = self.script
         first = bisect_left(self._origins, start)
-        for position in self._origins[first : first + _MAX_NAMES]:
-            if position >= end:
+        for index in range(first, len(self._origins)):
+            if self._origins[index] >= end:
                 break
             script.spend()
-            yield position
+            yield self._origins[index]
         if self.keys:
             for position, name in script.names_in(start, end):
                 if self._named(name, position):
@@ -682,6 +759,7 @@ class Taint:
                 if sink.feeds and not self.downloaded:
                     passed = sink.at if passed is None else passed
         for call in script.calls:
+            script.spend(len(call.targets))
             if not any(script.functions[i].executes for i in call.targets):
                 continue
             for position in self.uses(call.start, call.end):
@@ -689,11 +767,22 @@ class Taint:
                     return call.start, True
         if script.powershell:
             for match in _PS_PIPE.finditer(script.text):
-                start = max(script.line_start(match.start()), match.start() - 2000)
-                start = max(start, script.text.rfind(";", start, match.start()) + 1)
+                start = _pipeline_start(script, match.start())
                 if next(self.uses(start, match.start()), None) is not None:
                     return match.start(), True
         return (passed, False) if passed is not None else None
+
+
+def _pipeline_start(script: Script, pipe: int) -> int:
+    """Where the PowerShell command in front of ``| iex`` begins."""
+    line, nearest = script.line_start(pipe), pipe - 2_000
+    script.spend(10)
+    semicolon = script.text.rfind(";", max(line, nearest), pipe)
+    if semicolon >= 0:
+        return semicolon + 1
+    if line < nearest:
+        script.budget.dropped = True
+    return max(line, nearest)
 
 
 def _returned(script: Script) -> list[tuple[int, int, int]]:
@@ -726,6 +815,7 @@ def _learn_parameters(script: Script, returned: list[tuple[int, int, int]]) -> N
         for position, name in script.names_in(start, end):
             key = script.key(name, position)
             if key[0] is not None and key in origin:
+                script.spend(len(origin[key]))
                 yield position, key[0], origin[key]
 
     def given_on(start: int, end: int) -> Iterator[tuple[int, set[int]]]:
@@ -752,13 +842,13 @@ def _learn_parameters(script: Script, returned: list[tuple[int, int, int]]) -> N
                 script.functions[index].executes |= numbers
     if script.powershell:
         for match in _PS_PIPE.finditer(script.text):
-            start = max(script.line_start(match.start()), match.start() - 2000)
-            start = max(start, script.text.rfind(";", start, match.start()) + 1)
+            start = _pipeline_start(script, match.start())
             for _, index, numbers in parameters(start, match.start()):
                 script.functions[index].executes |= numbers
-    for _ in range(_ROUNDS):
+    while True:  # helpers that call helpers, until nothing new is found
         before = sum(len(f.executes) for f in script.functions)
         for call in script.calls:
+            script.spend(len(call.targets))
             if not any(script.functions[i].executes for i in call.targets):
                 continue
             for position, index, numbers in parameters(call.start, call.end):

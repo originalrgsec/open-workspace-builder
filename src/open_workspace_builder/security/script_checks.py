@@ -20,12 +20,12 @@ from open_workspace_builder.security.scanner import ScanFlag
 from open_workspace_builder.security.script_calls import calls_run_file
 from open_workspace_builder.security.script_files import shell_runs_file
 from open_workspace_builder.security.script_flow import (
-    DECODED,
-    DOWNLOADED,
-    DOWNLOADED_POWERSHELL,
+    Budget,
     Script,
     Taint,
     TooMuchWork,
+    decoded_at,
+    downloaded_at,
 )
 from open_workspace_builder.security.script_powershell import powershell_runs_file
 
@@ -215,12 +215,30 @@ def _powershell_text(joined: str) -> str:
     )
 
 
+_NOT_FOLLOWED = ScanFlag(
+    category="scan_limit",
+    severity="warning",
+    evidence="script is too long or too complex to follow",
+    description="Values were not followed through the whole script",
+    layer=2,
+)
+
+
 def _follows(path: Path, content: str) -> list[ScanFlag]:
-    """Find what is executed on another line, through a function or from a file."""
+    """Find what is executed on another line, through a function or from a file.
+
+    A critical finding is enough. Without one, say so if part of the script was
+    left out.
+    """
     suffix = path.suffix.lower().rstrip(".")
     other = _OTHER_HEADER.match(content)
+    left_out = False
     if suffix in _SHELL_SUFFIXES and not other:
-        line = shell_runs_file(content)
+        budget = Budget()
+        try:
+            line = shell_runs_file(content, budget)
+        except TooMuchWork:
+            line, left_out = None, True
         if line is not None:
             return [
                 _flag(
@@ -230,8 +248,19 @@ def _follows(path: Path, content: str) -> list[ScanFlag]:
                     "Script downloads or decodes content and then runs it",
                 )
             ]
+        left_out = left_out or budget.dropped
         if suffix or content.startswith("#!"):
-            return []
+            return [_NOT_FOLLOWED] if left_out else []
+    flags, incomplete = _follows_values(suffix, other, content)
+    if (incomplete or left_out) and not any(f.severity == "critical" for f in flags):
+        flags.append(_NOT_FOLLOWED)
+    return flags
+
+
+def _follows_values(
+    suffix: str, other: re.Match[str] | None, content: str
+) -> tuple[list[ScanFlag], bool]:
+    """Follow values in a language with expressions: (flags, part was left out)."""
     powershell = suffix in _POWERSHELL_SUFFIXES or bool(other and "pwsh" in other.group())
     javascript = suffix in _JAVASCRIPT_SUFFIXES or bool(
         other and re.search(r"node|bun|deno", other.group())
@@ -239,13 +268,13 @@ def _follows(path: Path, content: str) -> list[ScanFlag]:
     text = _join_calls(content)[0]
     if powershell:
         text = _powershell_text(text)
-    downloaded = DOWNLOADED_POWERSHELL if powershell else DOWNLOADED
-    if not (DECODED.search(text) or downloaded.search(text) or _NETWORK_TOOL.search(text)):
-        return []
+    decoded, downloaded = decoded_at(text), downloaded_at(text, powershell)
+    if not (decoded or downloaded or _NETWORK_TOOL.search(text)):
+        return [], False
+    warning: list[ScanFlag] = []
     try:
         script = Script(text, powershell=powershell, javascript=javascript)
-        taints = [Taint(script, DECODED), Taint(script, downloaded)]
-        warning: list[ScanFlag] = []
+        taints = [Taint(script, decoded), Taint(script, downloaded, downloaded=True)]
         for taint, kind in zip(taints, ("decoded", "downloaded")):
             found = taint.find_executed()
             if found is None:
@@ -253,30 +282,25 @@ def _follows(path: Path, content: str) -> list[ScanFlag]:
             line = _line(content, found[0])
             if found[1]:
                 what = f"Script executes a {kind} value from another line or function"
-                return [_flag("critical", line, f"executes a {kind} value", what)]
+                return [_flag("critical", line, f"executes a {kind} value", what)], False
             what = f"Script passes a {kind} value to another program"
             warning = [_flag("warning", line, f"passes on a {kind} value", what)]
-        runs = powershell_runs_file(text, taints) if powershell else calls_run_file(script, taints)
-        if runs is None:
-            return warning
-        return [
-            _flag(
-                "critical",
-                _line(content, runs),
-                "runs a file that the script downloads or decodes",
-                "Script downloads or decodes a file and then runs it",
-            )
-        ]
+        if powershell:
+            runs = powershell_runs_file(text, taints, script.budget)
+        else:
+            runs = calls_run_file(script, taints)
     except TooMuchWork:
-        return [
-            ScanFlag(
-                category="scan_limit",
-                severity="warning",
-                evidence="script has too many functions and calls to follow",
-                description="Values were not followed through the whole script",
-                layer=2,
-            )
-        ]
+        return warning, True
+    if runs is None:
+        return warning, script.budget.dropped
+    return [
+        _flag(
+            "critical",
+            _line(content, runs),
+            "runs a file that the script downloads or decodes",
+            "Script downloads or decodes a file and then runs it",
+        )
+    ], False
 
 
 def _check_script(path: Path, content: str) -> list[ScanFlag]:

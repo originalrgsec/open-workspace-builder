@@ -259,13 +259,7 @@ def migrate(
     config = load_config(config_path, cli_name=ctx.obj["cli_name"])
     content_root = _find_content_root()
 
-    if 3 in selected_layers(config):
-        unavailable = _layer3_unavailable_reason(config)
-        if unavailable is not None:
-            _warn_layer3_missing(unavailable)
-    elif config.security.scanner_layers is None:
-        click.echo(_LAYER3_NOT_CONFIGURED, err=True)
-
+    _announce_layer3(config)
     report = migrate_workspace(
         Path(vault_path),
         config=config,
@@ -307,9 +301,10 @@ def update_source(
 
     Runs the multi-source update pipeline: clone/fetch, discover files,
     per-file security scan, repo-level audit, then accept/reject per file.
-    Use --accept-all to auto-accept files that pass scanning.
+    Use --accept-all to auto-accept files that pass scanning. Returns exit
+    code 1 if Layer 3 is configured but did not check every file.
     """
-    from open_workspace_builder.security.scanner import Scanner
+    from open_workspace_builder.security.install_scan import InstallScanner, incomplete_line
     from open_workspace_builder.sources.audit import RepoAuditor
     from open_workspace_builder.sources.discovery import SourceConfig, SourceDiscovery
     from open_workspace_builder.sources.updater import SourceUpdater
@@ -331,7 +326,8 @@ def update_source(
         exclude=entry.exclude,
     )
 
-    scanner = Scanner(layers=(1, 2), security_config=config.security)
+    _announce_layer3(config)
+    scanner = InstallScanner(config)
     discovery = SourceDiscovery([source_cfg])
     auditor = RepoAuditor(scanner)
 
@@ -369,6 +365,8 @@ def update_source(
         click.echo(f"\n[BLOCKED] Repo audit blocked source {source!r}.")
         for path in summary.files_blocked:
             click.echo(f"  - {path}")
+        if scanner.layer3_not_run is not None:
+            click.echo(incomplete_line(scanner.layer3_not_run))
         sys.exit(2)
 
     accepted = len(summary.files_accepted)
@@ -379,6 +377,9 @@ def update_source(
         f"\nUpdate complete: {accepted} accepted, {rejected} rejected, "
         f"{blocked} blocked, {warned} warned"
     )
+    if scanner.layer3_not_run is not None:
+        click.echo(incomplete_line(scanner.layer3_not_run))
+        sys.exit(1)
 
 
 @owb.group()
@@ -400,17 +401,23 @@ def ecc() -> None:
     default=False,
     help="Fetch and scan but do not write any files.",
 )
-def update(accept_all: bool, dry_run: bool) -> None:
+@click.pass_context
+def update(ctx: click.Context, accept_all: bool, dry_run: bool) -> None:
     """Fetch latest upstream ECC content and selectively apply updates.
 
     Diffs the upstream Everything Code Catalog against your vendored copy,
     runs the security scanner on changed files, and lets you accept or reject each
-    update. Use --accept-all to auto-accept files that pass scanning.
+    update. Use --accept-all to auto-accept files that pass scanning. Returns
+    exit code 1 if Layer 3 is configured but did not check every file. For the
+    trusted ECC repository only Layer 1 runs.
     """
+    from open_workspace_builder.config import SecurityConfig
     from open_workspace_builder.engine.ecc_update import (
         FileReview,
+        is_trusted_upstream,
         run_update,
     )
+    from open_workspace_builder.security.install_scan import InstallScanner, incomplete_line
     from open_workspace_builder.security.reputation import FlagEvent, ReputationLedger
 
     content_root = _find_content_root()
@@ -452,16 +459,25 @@ def update(accept_all: bool, dry_run: bool) -> None:
 
     prompt_fn = None if accept_all else _interactive_prompt
 
-    try:
-        from open_workspace_builder.config import SecurityConfig
+    config = load_config(cli_name=ctx.obj["cli_name"])
+    # The config can take trust away. It cannot add a source that skips layers.
+    configured = config.security.trusted_upstream_urls
+    trusted_urls = tuple(u for u in SecurityConfig().trusted_upstream_urls if u in configured)
+    scanner = None
+    if is_trusted_upstream(vendor_dir, trusted_urls):
+        click.echo("Trusted source: only Layer 1 runs. Layers 2 and 3 did not run on these files.")
+    else:
+        _announce_layer3(config)
+        scanner = InstallScanner(config)
 
-        security_config = SecurityConfig()
+    try:
         results = run_update(
             vendor_dir,
             dry_run=dry_run,
             accept_all=accept_all,
             prompt_fn=prompt_fn,
-            trusted_upstream_urls=security_config.trusted_upstream_urls,
+            scanner=scanner,
+            trusted_upstream_urls=trusted_urls,
         )
     except Exception as exc:
         click.echo(f"Error during update: {exc}")
@@ -474,8 +490,8 @@ def update(accept_all: bool, dry_run: bool) -> None:
                 source="ecc",
                 file_path=r.relative_path,
                 flag_category="security_scan",
-                severity="critical",
-                disposition="confirmed_malicious",
+                severity="warning" if r.not_analyzed else "critical",
+                disposition="unreviewed" if r.not_analyzed else "confirmed_malicious",
                 details="; ".join(r.flag_details or []),
             )
             ledger.record_event(event)
@@ -505,6 +521,9 @@ def update(accept_all: bool, dry_run: bool) -> None:
         f"\nUpdate complete: {accepted} accepted, {rejected} rejected, "
         f"{blocked} blocked, {warned} warned"
     )
+    if scanner is not None and scanner.layer3_not_run is not None:
+        click.echo(incomplete_line(scanner.layer3_not_run))
+        sys.exit(1)
 
 
 @ecc.command()
@@ -680,7 +699,9 @@ def scan(
     unavailable: str | None = None
     effective_layers = layer_nums if layer_nums is not None else selected_layers(config)
     if 3 in effective_layers:
-        unavailable = _layer3_unavailable_reason(config)
+        from open_workspace_builder.config import layer3_unavailable_reason
+
+        unavailable = layer3_unavailable_reason(config)
         if unavailable is None:
             from open_workspace_builder.llm.backend import ModelBackend
 
@@ -771,6 +792,14 @@ def scan(
                 "ERROR: nothing to check in this folder; this is not a clean result", err=True
             )
         has_issues = any(has_finding(v) for v in report.verdicts)
+
+    if not effective_layers:
+        incomplete = report_data["incomplete"] = True
+        click.echo(
+            "ERROR: no layers ran, because security.scanner_layers is empty; "
+            "this is not a clean result",
+            err=True,
+        )
 
     # SCA scanning
     if run_sca:
@@ -1034,21 +1063,22 @@ _LAYER3_NOT_CONFIGURED = "Layer 3 (semantic) is not configured; running Layers 1
 def _warn_layer3_missing(reason: str) -> None:
     click.echo(
         f"WARNING: Layer 3 (semantic) is enabled in config but will NOT run: {reason}. "
-        f"Only Layers 1-2 run, so the scan is incomplete. To leave Layer 3 out, set "
+        f"Files are not fully checked without it. To leave Layer 3 out, set "
         f"security.scanner_layers: [1, 2].",
         err=True,
     )
 
 
-def _layer3_unavailable_reason(config: Config) -> str | None:
-    """Return why Layer 3 cannot run, or None if it can."""
-    import importlib.util
+def _announce_layer3(config: Config) -> None:
+    """Say before files are installed that Layer 3 will not check them."""
+    from open_workspace_builder.config import layer3_unavailable_reason
 
-    if importlib.util.find_spec("litellm") is None:
-        return "litellm is not installed (install the 'llm' or 'security' extra)"
-    if not getattr(config.models, "security_scan", ""):
-        return "models.security_scan is empty in config"
-    return None
+    if 3 in selected_layers(config):
+        unavailable = layer3_unavailable_reason(config)
+        if unavailable is not None:
+            _warn_layer3_missing(unavailable)
+    elif config.security.scanner_layers is None:
+        click.echo(_LAYER3_NOT_CONFIGURED, err=True)
 
 
 def _print_verdict(file_path: str, verdict: str, flag_count: int) -> None:
