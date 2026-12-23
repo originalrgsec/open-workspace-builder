@@ -45,7 +45,7 @@ It reads the command as a shell would and blocks:
 
 A tool that the project already has in `node_modules`, or at the exact version in its lock file, runs without a check.
 
-**What it cannot see:** package names in variables, strings built for `eval`, encoded commands, aliases, scripts that install something themselves, text piped into a shell, updates of what is already installed, package managers that it does not know, and files written by tools other than the shell. For `cargo`, `go` and `brew` it only prints a reminder. It is a guard against mistakes and careless agents, not a sandbox.
+**What it cannot see:** package names in variables, strings built for `eval`, encoded commands, aliases, scripts that install something themselves, text piped into a shell, updates of what is already installed, package managers that it does not know, changes that an agent makes to `node_modules`, a lock file or the gate's own cache, and files written by tools other than the shell. For `cargo`, `go` and `brew` it only prints a reminder. It is a guard against mistakes and careless agents, not a sandbox.
 
 ### Secrets scanning
 

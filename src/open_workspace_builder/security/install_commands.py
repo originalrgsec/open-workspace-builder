@@ -408,6 +408,10 @@ def _is_dynamic(word: str) -> bool:
 
 
 # --- Programs and their options ---
+#
+# These tables hold the options that take the next word as their value. A switch
+# in one of them would hide the package after it, so the same letter needs its
+# own table wherever its meaning differs. The tests compare them with the tools.
 
 _PIP_VALUES = frozenset(
     "-c --constraint -i --index-url --extra-index-url -f --find-links -t --target --prefix --root "
@@ -435,18 +439,20 @@ _UV_VALUES = frozenset(
         "--with-executables-from --with-requirements"
     ).split()
 )
+_UV_PROJECT_VALUES = _UV_VALUES - frozenset({"--no-binary"})  # uv add, uv tool, uvx
+_UV_RUN_VALUES = _UV_PROJECT_VALUES - frozenset({"--script", "-m", "--module"})
 _PIPX_VALUES = frozenset(
     (
-        "--backend --fetch-python -i --index-url --pip-args --preinstall --python -r "
+        "--backend --fetch-python -i --index-url --pip-args --preinstall --python --python-args -r "
         "--requirement --spec --suffix --with"
     ).split()
 )
 _NPM_VALUES = frozenset(
     (
         "--_auth --access --allow-directory --allow-file --allow-git --allow-remote "
-        "--allow-scripts --also --audit-level --auth-type --before --browser -C -c --ca --cache "
-        "--cache-max --cache-min --cafile --call --cert --cidr --color --cpu --depth "
-        "--description --diff --diff-dst-prefix --diff-src-prefix --diff-unified --edit-dir "
+        "--allow-scripts --also --audit-level --auth-type --before -C -c --ca --cache "
+        "--cache-max --cache-min --cafile --call --cert --cidr --cpu --depth "
+        "--diff --diff-dst-prefix --diff-src-prefix --diff-unified --edit-dir "
         "--editor --expect-result-count --expires --extension-file --fetch-retries "
         "--fetch-retry-factor --fetch-retry-maxtimeout --fetch-retry-mintimeout --fetch-timeout "
         "--git --global-ignore-file --globalconfig --heading --https-proxy --include "
@@ -464,6 +470,7 @@ _NPM_VALUES = frozenset(
         "--viewer -w --which --workspace"
     ).split()
 )
+_NPM_INSTALL_VALUES = _NPM_VALUES - frozenset({"-p"})  # --parseable, except for npx
 _PNPM_VALUES = frozenset(
     "-C --dir --filter -F --filter-prod --store-dir --virtual-store-dir --registry --package "
     "--allow-build --loglevel --reporter --config-dir --lockfile-dir --modules-dir "
@@ -473,17 +480,20 @@ _YARN_VALUES = frozenset(
     "--cwd --registry --modules-folder --cache-folder --global-folder --prefix --tag -T "
     "--network-timeout --mutex --use-yarnrc -p --package --link-folder".split()
 )
+_YARN_INSTALL_VALUES = _YARN_VALUES - frozenset("-p --package -T --tag --prefix".split())
 _BUN_VALUES = frozenset(
     "--cwd -c --config --registry --cache-dir --backend --cafile --ca -p --package --omit "
-    "--minimum-release-age --linker --network-concurrency --concurrent-scripts --filter".split()
+    "--minimum-release-age --linker --network-concurrency --concurrent-scripts --filter "
+    "--env-file".split()
 )
+_BUN_INSTALL_VALUES = _BUN_VALUES - frozenset("-p --package -c --config".split())
 # Options without a value that may come before the tool of a runner. An option
 # that is in neither table could hide the tool, so the runner is refused.
 _UV_FLAGS = frozenset(
     (
         "--active --all-extras --all-groups --all-packages --allow-empty-requirements "
         "--break-system-packages --check --compile-bytecode --dev --dry-run --exact --force "
-        "--frozen --gui-script -h --help --isolated --lfs --locked --managed-python -n "
+        "--frozen --gui-script -h --help --isolated --lfs --locked --managed-python -m --module -n "
         "--native-tls --no-allow-empty-requirements --no-break-system-packages --no-build "
         "--no-build-isolation --no-cache --no-config --no-default-groups --no-deps --no-dev "
         "--no-editable --no-env-file --no-index --no-install-local --no-install-project "
@@ -497,7 +507,8 @@ _UV_FLAGS = frozenset(
 _NPM_FLAGS = frozenset(
     (
         "-a --all --allow-same-version --allow-scripts-pending --allow-scripts-pin "
-        "--allow-unused-patches --audit -B --bin-links --bypass-2fa --commit-hooks -D -d "
+        "--allow-unused-patches --audit -B --bin-links --bypass-2fa --color --commit-hooks -D -d "
+        "--description "
         "--dangerously-allow-all-scripts -dd -ddd --dev --diff-ignore-all-space --diff-name-only "
         "--diff-no-prefix --diff-text --dry-run -E --engine-strict --expect-results -f --force "
         "--foreground-scripts --format-package-lock --fund -g --git-tag-version --global "
@@ -516,7 +527,7 @@ _NPM_FLAGS = frozenset(
 )
 _OTHER_RUNNER_FLAGS = frozenset(
     (
-        "-b --bun --force --ignore-workspace --offline --prefer-offline --pypackages -q --quiet "
+        "-b --bun -c --force --ignore-workspace --offline --path --prefer-offline --pypackages --refresh -q --quiet "
         "-r --recursive -s --shell-mode --silent --system-site-packages -v --verbose -w "
         "--workspace-root -y --yes"
     ).split()
@@ -555,6 +566,12 @@ _NODE_VALUES = {
     "pnpm": _PNPM_VALUES,
     "yarn": _YARN_VALUES,
     "bun": _BUN_VALUES,
+}
+_NODE_INSTALL_VALUES = {
+    "npm": _NPM_INSTALL_VALUES,
+    "pnpm": _PNPM_VALUES,
+    "yarn": _YARN_INSTALL_VALUES,
+    "bun": _BUN_INSTALL_VALUES,
 }
 _RUNNER_PROGRAMS = {"npx": "npm", "pnpx": "pnpm", "bunx": "bun"}
 
@@ -641,10 +658,18 @@ _INDEX_VARIABLES = re.compile(
     r"npm_config_registry|YARN_REGISTRY|YARN_NPM_REGISTRY_SERVER|BUN_CONFIG_REGISTRY)=(.+)$",
     re.I | re.S,
 )
-# npm reads one of these after an option without a value as its value.
-_LITERALS = frozenset({"true", "false", "null", "always"})
+_NULLABLE = re.compile(
+    r"^(?:--(?:expect-results|no|optional|production|workspaces|ws|yes)|-ws|-[A-Za-z]*[nOy])$"
+)
 
 _Options = list[tuple[str, "str | None"]]
+
+
+def _npm_takes(option: str, word: str) -> bool:
+    """True if npm reads *word* as the value of a switch such as ``--yes``."""
+    if word == "null":
+        return bool(_NULLABLE.match(option))
+    return word in ("true", "false") or (word == "always" and option == "--color")
 
 
 def _options(
@@ -676,7 +701,7 @@ def _options(
             options.append((word[:2], word[2:].removeprefix("=")))
         else:
             options.append((word, None))
-            if values is _NPM_VALUES and index < len(args) and args[index] in _LITERALS:
+            if "--_auth" in values and index < len(args) and _npm_takes(word, args[index]):
                 index += 1
     return options, plain
 
@@ -1036,7 +1061,8 @@ class _Inspector:
             return
         path = self._path(name, cwd)
         text = None
-        if path and "://" not in name and path.lower().endswith(_REQUIREMENT_SUFFIXES):
+        endings = [p.lower() for p in (path, os.path.realpath(path))] if path else []
+        if path and "://" not in name and all(p.endswith(_REQUIREMENT_SUFFIXES) for p in endings):
             text = _read_text(path)
         if path is None or text is None:
             self.found.denials.append(
@@ -1092,25 +1118,25 @@ class _Inspector:
         if name == "pip":
             self._pip(rest, _UV_VALUES)
         elif name == "add":
-            options, plain = _options(rest, _UV_VALUES)
+            options, plain = _options(rest, _UV_PROJECT_VALUES)
             self._python_install(before + options, plain)
         elif name == "tool":
-            _, name, rest = _subcommand(rest, _UV_VALUES, _OTHER_SUBCOMMANDS | {"install"})
+            _, name, rest = _subcommand(rest, _UV_PROJECT_VALUES, _OTHER_SUBCOMMANDS | {"install"})
             if name == "run":
                 self._uv_tool_run(rest, command, depth)
             elif name == "install":
-                options, plain = _options(rest, _UV_VALUES)
+                options, plain = _options(rest, _UV_PROJECT_VALUES)
                 self._python_install(options, _given(options, "--from") or plain)
         elif name == "run":
-            options, rest = _options(rest, _UV_VALUES - frozenset({"--script"}), stop=True)
+            options, rest = _options(rest, _UV_RUN_VALUES, stop=True)
             self._refuse_hidden_tool(options, _UV_FLAGS | {"--script"}, "uv run")
             if _given(options, "--with", "-w", "--with-requirements", "--with-editable"):
                 self._python_install(options, [], "uv run")
-            modules = _given(options, "-m", "--module")
-            self._command(["python", "-m", *modules, *rest] if modules else rest, command, depth)
+            module = any(option in ("-m", "--module") for option, _ in options)
+            self._command(["python", "-m", *rest] if module else rest, command, depth)
 
     def _uv_tool_run(self, args: list[str], command: _Command, depth: int) -> None:
-        options, rest = _options(args, _UV_VALUES, stop=True)
+        options, rest = _options(args, _UV_PROJECT_VALUES, stop=True)
         origin = _given(options, "--from")
         if not rest and not origin:
             return
@@ -1128,6 +1154,10 @@ class _Inspector:
     def _pipx(self, args: list[str]) -> None:
         known = _OTHER_SUBCOMMANDS | {"install", "inject", "run", "runpip", "ensurepath"}
         _, name, rest = _subcommand(args, _PIPX_VALUES, known)
+        options, _ = _options(rest, _PIPX_VALUES, stop=name == "run")
+        for text in _given(options, "--pip-args"):
+            extra, plain = _options(text.split(), _PIP_VALUES)
+            self._python_install(extra, plain)
         if name == "run":
             options, rest = _options(rest, _PIPX_VALUES, stop=True)
             origin = _given(options, "--spec") or rest[:1]
@@ -1152,19 +1182,18 @@ class _Inspector:
             tool = _RUNNER_PROGRAMS[program]
             self._node_run(program, args, _NODE_VALUES[tool], depth)
             return
-        values = _NODE_VALUES[program]
+        values = _NODE_INSTALL_VALUES[program]
         known = _OTHER_SUBCOMMANDS | _NODE_INSTALL[program] | _NODE_RUN[program]
         known |= _NODE_CREATE[program] | ({"global", "workspace"} if program == "yarn" else set())
-        # In front of a subcommand, npm's -p and -c still take a value.
         before, name, rest = _subcommand(args, values, known)
         if program == "yarn" and name in ("global", "workspace"):
             _, name, rest = _subcommand(rest[name == "workspace" :], values, known)
         for folder in _given(before, "--prefix", "-C", "--cwd", "--dir"):
             self.cwd = self._path(folder)
         if name in _NODE_RUN[program]:
-            packages: _Options = [("--package", p) for p in _given(before, "--package", "-p")]
+            packages: _Options = [("--package", p) for p in _given(before, "--package")]
             self._registries(before)
-            self._node_run(f"{program} {name}", rest, values, depth, packages)
+            self._node_run(f"{program} {name}", rest, _NODE_VALUES[program], depth, packages)
         elif name in _NODE_CREATE[program]:
             _, plain = _options(rest, values, stop=True)
             if plain and not plain[0].startswith("."):
@@ -1384,8 +1413,8 @@ class _Inspector:
             self.found.installs += 1
             self.found.denials.append(
                 f"The gate does not know the option '{name}' of {runner}, so it cannot tell "
-                f"which package would run. If it takes a value, write {name}=<value>; "
-                "otherwise put it before another option."
+                "which package would run. Write a long option with its value as --name=value, "
+                "or put an option without a value before another one."
             )
 
     def _add_source(self, text: str) -> None:

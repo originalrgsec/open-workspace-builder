@@ -8,6 +8,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import time
@@ -16,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from open_workspace_builder.security import install_commands
 from open_workspace_builder.security.install_commands import Inspection, inspect_command
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -137,6 +140,20 @@ def _names(command: str) -> list[str]:
         "go install x",
         "brew install --cask x",
         "time -p pip install x",
+        "npm install --color x",
+        "npm install --browser x",
+        "npm install --description x",
+        "npm install -p x",
+        "npm -p install x",
+        "npm install -D true x",
+        "yarn add -T x",
+        "yarn add -p x",
+        "bun add -p x",
+        "bun add -c x",
+        "uv add --no-binary x",
+        "uv tool install --no-binary x",
+        "pipx install --pip-args='--pre' x",
+        "pipx run --pip-args=x ./local",
         "py -m pip install x",
         "(( a = 1 << 2 ))\npip install x",
         "for ((i=1; i<8; i<<=1)); do :; done\npip install x",
@@ -340,6 +357,72 @@ def test_other_files_are_not_repeated_or_looked_up(tmp_path: Path, line: str) ->
     assert found.packages == [] and "cannot be read" in found.denials[0]
 
 
+def test_link_to_another_kind_of_file_is_not_read(tmp_path: Path) -> None:
+    (tmp_path / "secret").write_text("not-a-secret\n")
+    (tmp_path / "r.txt").symlink_to(tmp_path / "secret")
+    found = _look("pip install -r r.txt", str(tmp_path))
+    assert found.packages == [] and "cannot be read" in found.denials[0]
+
+
+def test_browser_option_is_refused_for_a_runner() -> None:
+    assert "--browser" in _look("npx --browser x y").denials[0]
+
+
+_NPM_TYPES = """
+const path = require("path"), fs = require("fs");
+const bin = fs.realpathSync(process.argv[1]);
+const at = path.join(path.dirname(bin), "../node_modules/@npmcli/config/lib/definitions");
+const { definitions } = require(at);
+const kinds = (d) => [].concat(d.type);
+const names = Object.entries(definitions);
+console.log(JSON.stringify({
+  switches: names.filter(([, d]) => kinds(d).includes(Boolean)).map(([n]) => "--" + n),
+  values: names.filter(([, d]) => !kinds(d).includes(Boolean)).map(([n]) => "--" + n),
+}));
+"""
+
+
+def _tool(name: str) -> str:
+    found = shutil.which(name)
+    if not found and os.environ.get("OWB_LIVE_REGISTRY"):
+        pytest.fail(f"{name} is not installed")
+    return found or pytest.skip(f"{name} is not installed")
+
+
+def test_option_tables_match_npm() -> None:
+    script = [_tool("node"), "-e", _NPM_TYPES, _tool("npm")]
+    real = json.loads(subprocess.run(script, capture_output=True, text=True, check=True).stdout)
+    assert len(real["switches"]) > 30 and len(real["values"]) > 50
+    assert not install_commands._NPM_VALUES & set(real["switches"])
+    assert not install_commands._NPM_FLAGS & set(real["values"])
+
+
+@pytest.mark.parametrize(
+    ("words", "table"),
+    [
+        ("pip install", "_UV_VALUES"),
+        ("pip sync", "_UV_VALUES"),
+        ("add", "_UV_PROJECT_VALUES"),
+        ("tool install", "_UV_PROJECT_VALUES"),
+        ("tool run", "_UV_PROJECT_VALUES"),
+        ("run", "_UV_RUN_VALUES"),
+    ],
+)
+def test_option_tables_match_uv(words: str, table: str) -> None:
+    command = [_tool("uv"), *words.split(), "--help"]
+    text = subprocess.run(command, capture_output=True, text=True, check=True).stdout
+    switches: set[str] = set()
+    values: set[str] = set()
+    for line in text.splitlines():
+        option = re.match(r"^\s+((?:-\w, )?--[\w-]+|-\w)( \[?<)?", line)
+        if option:
+            (values if option.group(2) else switches).update(option.group(1).split(", "))
+    assert len(switches) > 20 and len(values) > 20
+    assert not getattr(install_commands, table) & (switches - values)
+    if words.endswith("run"):  # The switches are used for runners only.
+        assert not install_commands._UV_FLAGS & values
+
+
 def test_password_in_an_address_is_not_repeated() -> None:
     found = _look("pip install git+https://user:not-a-secret@files.example.invalid/a/b")
     assert "not-a-secret" not in found.sources[0].text
@@ -349,6 +432,7 @@ def test_password_in_an_address_is_not_repeated() -> None:
     "command",
     [
         "uvx --unknown-option system x",
+        "npx --unknown-option x",
         "npx --unknown-option 3 x",
         "pnpm dlx --unknown-option 3 x",
         "pipx run --unknown-option 3 x",
@@ -382,6 +466,15 @@ def test_name_in_a_variable_is_noted() -> None:
         ("npx -p a -p b tool y", ["a", "b"]),
         ("npx --package=a -c 'npm install b'", ["b", "a"]),
         ("npx --color always x y", ["x"]),
+        ("npx --color x y", ["x"]),
+        ("npm exec --color x y", ["x"]),
+        ("npx --yes null x y", ["x"]),
+        ("npx --yes always y", ["always"]),
+        ("npx --force null y", ["null"]),
+        ("uv run -m --with x y", ["x"]),
+        ("uvx --no-binary x", ["x"]),
+        ("pnpm dlx -c x", ["x"]),
+        ("pipx run --python-args=-I x", ["x"]),
         ("npx --fetch-retries 3 x y", ["x"]),
         ("npx --yes --audit-level high x y", ["x"]),
         ("npx --yes true x y", ["x"]),
@@ -740,6 +833,8 @@ def test_whole_run_is_limited(gate, monkeypatch, capsys) -> None:
         "npm --@a:registry=https://files.example.invalid install @a/x",
         "npm_config_registry=https://files.example.invalid npx x",
         "npx --registry https://files.example.invalid x",
+        "pipx install --pip-args='--index-url https://files.example.invalid/simple' x",
+        "pipx run --pip-args '--extra-index-url=https://files.example.invalid/simple' x",
     ],
 )
 def test_other_package_index_is_denied(gate, command: str) -> None:
