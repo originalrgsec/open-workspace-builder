@@ -7,7 +7,9 @@ names that cannot resolve, and nothing here is ever executed.
 from __future__ import annotations
 
 import base64
-import time
+import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -321,15 +323,37 @@ HOSTILE = [
 ]  # fmt: skip
 
 
+_TIMER = """
+import json, sys, time
+from pathlib import Path
+from open_workspace_builder.security.script_checks import check_scripts
+for text in json.load(sys.stdin):
+    start = time.process_time()
+    check_scripts(Path(sys.argv[1]), text)
+    print(time.process_time() - start)
+"""
+
+
+def _seconds(name: str, texts: list[str]) -> list[float]:
+    """Processor time per text, in a process of its own: coverage doubles it here."""
+    done = subprocess.run(
+        [sys.executable, "-c", _TIMER, name],
+        input=json.dumps(texts),
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    )
+    return [float(line) for line in done.stdout.split()]
+
+
 @pytest.mark.parametrize("name", ["a.py", "a.js", "a.sh", "a.ps1", "a"])
 def test_checks_stay_fast_on_hostile_files(name: str) -> None:
     """The cost must not grow with the square of the file size."""
-    from open_workspace_builder.security.script_checks import check_scripts
-
-    for text in HOSTILE:
-        start = time.monotonic()
-        check_scripts(Path(name), text[:400_000])
-        assert time.monotonic() - start < 5, text[:30]
+    seconds = _seconds(name, [text[:400_000] for text in HOSTILE])
+    assert len(seconds) == len(HOSTILE)
+    for text, spent in zip(HOSTILE, seconds, strict=True):
+        assert spent < 5, text[:30]
 
 
 def test_giving_up_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -481,9 +505,6 @@ MIXED = [
 
 @pytest.mark.parametrize("index", range(len(MIXED)))
 def test_mixed_hostile_files_stay_fast(index: int) -> None:
-    from open_workspace_builder.security.script_checks import check_scripts
-
     name, text = MIXED[index]
-    start = time.monotonic()
-    check_scripts(Path(name), text[:1_048_576])
-    assert time.monotonic() - start < 10
+    (spent,) = _seconds(name, [text[:1_048_576]])
+    assert spent < 10
