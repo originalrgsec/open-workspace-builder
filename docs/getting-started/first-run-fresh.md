@@ -83,10 +83,18 @@ cat "$WORKSPACE/Obsidian/_bootstrap.md" | head -20
 
 You should see the vault scaffold with directories for projects, research, decisions, business, and a set of note templates.
 
-`owb init` also deploys supply chain protection files into the workspace:
+`owb init` also deploys a supply chain protection file into the workspace:
 
 - **`.pre-commit-config.yaml`** — pre-commit hooks for gitleaks (secrets scanning) and ruff (Python linting), ready to activate with `pre-commit install`
-- **`uv.toml`** — configures a 7-day package quarantine so newly published packages are not installed until they have been available for at least a week
+
+It does not write a `uv.toml`. Set the 7-day package quarantine in each Python project instead, in its `pyproject.toml`:
+
+```toml
+[tool.uv]
+exclude-newer = "7 days"
+```
+
+uv then ignores packages published in the last week. A `uv.toml` in the workspace root would also apply to projects below it that have none of their own settings, and `uv sync --locked` fails in those locked without it. If an earlier version of OWB created that file, `owb init` leaves it alone; delete it once your projects set `exclude-newer` themselves. See `Obsidian/code/supply-chain-protection.md` for details.
 
 SCA and SAST scanning are enabled by default. Run `owb audit deps` after installing dependencies to verify the supply chain posture.
 

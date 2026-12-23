@@ -1,6 +1,7 @@
 recursive-include src/open_workspace_builder/security/data *.yaml
 recursive-include src/open_workspace_builder/data *.toml
-recursive-include src/open_workspace_builder/content *.md
-recursive-include src/open_workspace_builder/vendor *.md *.yaml
+recursive-include src/open_workspace_builder/content *
+recursive-include src/open_workspace_builder/vendor *
 include LICENSE
 include README.md
+global-exclude __pycache__/* *.py[cod] .DS_Store **/.*_cache/**

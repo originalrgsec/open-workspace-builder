@@ -19,6 +19,10 @@ Vault root resolution (first match wins):
 If none resolve, the script exits non-zero and asks the operator to set
 ``OWB_VAULT_ROOT`` or pass ``--vault-root``.
 
+Exit code: 0 when every requested file was scanned, with or without findings;
+2 when something could not be scanned, so a short list is never mistaken for a
+clean one. The details go to stderr.
+
 PII profile is optional. When present, ``exclusions.emails`` additions
 are merged with the pre-seeded set, and disabled ``categories:`` skip
 their patterns entirely.
@@ -286,8 +290,15 @@ class Finding:
         }
 
 
-def should_skip_dir(dirpath: Path) -> bool:
-    return any(part in EXCLUDED_DIRS for part in dirpath.parts)
+class Coverage:
+    """What a run read, and what it was asked to read but could not."""
+
+    def __init__(self) -> None:
+        self.scanned = 0
+        self.errors: list[str] = []
+
+    def failed(self, path: object, reason: object) -> None:
+        self.errors.append(f"could not scan {path}: {reason}")
 
 
 def should_skip_file(filepath: Path) -> bool:
@@ -352,14 +363,16 @@ def _match_inside_url(line: str, match: re.Match[str]) -> bool:
     return False
 
 
-def scan_file(filepath: Path, profile: Profile) -> list[Finding]:
+def scan_file(filepath: Path, profile: Profile, coverage: Coverage) -> list[Finding]:
     findings: list[Finding] = []
     if is_excluded_file(filepath):
         return findings
     try:
         content = filepath.read_text(encoding="utf-8", errors="ignore")
-    except (OSError, PermissionError):
+    except OSError as exc:
+        coverage.failed(filepath, exc.strerror)
         return findings
+    coverage.scanned += 1
 
     for line_number, line in enumerate(content.splitlines(), start=1):
         for pattern in PATTERNS:
@@ -390,19 +403,20 @@ def scan_file(filepath: Path, profile: Profile) -> list[Finding]:
     return findings
 
 
-def scan_directory(dirpath: Path, profile: Profile) -> list[Finding]:
+def scan_directory(dirpath: Path, profile: Profile, coverage: Coverage) -> list[Finding]:
     findings: list[Finding] = []
-    if not dirpath.exists():
-        return findings
 
-    for filepath in sorted(dirpath.rglob("*")):
-        if not filepath.is_file():
-            continue
-        if should_skip_dir(filepath.parent):
-            continue
-        if should_skip_file(filepath):
-            continue
-        findings.extend(scan_file(filepath, profile))
+    def unreadable(exc: OSError) -> None:
+        coverage.failed(exc.filename, exc.strerror)
+
+    for folder, subfolders, names in os.walk(dirpath, onerror=unreadable):
+        subfolders[:] = sorted(d for d in subfolders if d not in EXCLUDED_DIRS)
+        for name in sorted(names):
+            filepath = Path(folder, name)
+            # Not a regular file: a broken link or a socket has no text.
+            if should_skip_file(filepath) or not filepath.is_file():
+                continue
+            findings.extend(scan_file(filepath, profile, coverage))
 
     return findings
 
@@ -428,29 +442,35 @@ def resolve_memory_root(flag: str | None) -> Path:
     return Path.home() / ".claude" / "projects"
 
 
-def scan_full(vault_root: Path, memory_root: Path, profile: Profile) -> list[Finding]:
-    findings: list[Finding] = []
-
-    findings.extend(scan_directory(vault_root, profile))
+def scan_full(
+    vault_root: Path, memory_root: Path, profile: Profile, coverage: Coverage
+) -> list[Finding]:
+    findings = scan_directory(vault_root, profile, coverage)
+    if not coverage.scanned:
+        coverage.failed(vault_root, "no readable files in the vault")
 
     if memory_root.exists():
         for project_dir in sorted(memory_root.iterdir()):
             memory_dir = project_dir / "memory"
             if memory_dir.exists():
-                findings.extend(scan_directory(memory_dir, profile))
+                findings.extend(scan_directory(memory_dir, profile, coverage))
             memory_index = project_dir / "MEMORY.md"
             if memory_index.exists():
-                findings.extend(scan_file(memory_index, profile))
+                findings.extend(scan_file(memory_index, profile, coverage))
 
     return findings
 
 
-def scan_session(files: list[str], profile: Profile) -> list[Finding]:
+def scan_session(files: list[str], profile: Profile, coverage: Coverage) -> list[Finding]:
     findings: list[Finding] = []
+    if not files:
+        coverage.failed("session", "--files names no files")
     for filepath_str in files:
         filepath = Path(filepath_str)
-        if filepath.exists() and filepath.is_file() and not should_skip_file(filepath):
-            findings.extend(scan_file(filepath, profile))
+        if not filepath.is_file():
+            coverage.failed(filepath, "not a file")
+        elif not should_skip_file(filepath):
+            findings.extend(scan_file(filepath, profile, coverage))
     return findings
 
 
@@ -477,17 +497,31 @@ def main() -> None:
         else vault_root / ".owb" / "pii-profile.yaml"
     )
     profile = Profile.load(profile_path)
+    coverage = Coverage()
 
     if args.mode == "full":
-        findings = scan_full(vault_root, memory_root, profile)
+        if args.memory_root and not memory_root.is_dir():
+            coverage.failed(memory_root, "not a folder")
+        findings = scan_full(vault_root, memory_root, profile, coverage)
     else:
-        findings = scan_session(args.files, profile)
+        findings = scan_session(args.files, profile, coverage)
 
-    if args.json:
+    report(findings, vault_root, as_json=args.json, complete=not coverage.errors)
+
+    if coverage.errors:
+        for error in coverage.errors:
+            print(f"scan.py: {error}", file=sys.stderr)
+        print(f"scan.py: INCOMPLETE, {len(coverage.errors)} problem(s)", file=sys.stderr)
+        sys.exit(2)
+
+
+def report(findings: list[Finding], vault_root: Path, *, as_json: bool, complete: bool) -> None:
+    if as_json:
         print(json.dumps([f.to_dict() for f in findings], indent=2))
     else:
         if not findings:
-            print("No PII or secrets found.")
+            if complete:
+                print("No PII or secrets found.")
             return
 
         print(f"\nFound {len(findings)} potential finding(s):\n")

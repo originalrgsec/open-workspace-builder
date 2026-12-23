@@ -13,56 +13,9 @@ import pytest
 from open_workspace_builder.security.quarantine import (
     PinStatus,
     QuarantineConfig,
-    compute_exclude_newer,
-    generate_uv_toml,
     check_pin_advancements,
     record_bypass,
 )
-
-
-# ── compute_exclude_newer ────────────────────────────────────────────────
-
-
-class TestComputeExcludeNewer:
-    def test_returns_date_7_days_ago(self) -> None:
-        with patch("open_workspace_builder.security.quarantine.date") as mock_date:
-            mock_date.today.return_value = date(2026, 4, 1)
-            mock_date.side_effect = lambda *a, **kw: date(*a, **kw)
-            result = compute_exclude_newer(quarantine_days=7)
-        assert result == "2026-03-25"
-
-    def test_custom_quarantine_days(self) -> None:
-        with patch("open_workspace_builder.security.quarantine.date") as mock_date:
-            mock_date.today.return_value = date(2026, 4, 1)
-            mock_date.side_effect = lambda *a, **kw: date(*a, **kw)
-            result = compute_exclude_newer(quarantine_days=14)
-        assert result == "2026-03-18"
-
-    def test_returns_iso_format(self) -> None:
-        result = compute_exclude_newer()
-        # Must be YYYY-MM-DD format
-        parts = result.split("-")
-        assert len(parts) == 3
-        assert len(parts[0]) == 4
-        assert len(parts[1]) == 2
-        assert len(parts[2]) == 2
-
-
-# ── generate_uv_toml ────────────────────────────────────────────────────
-
-
-class TestGenerateUvToml:
-    def test_returns_dict_with_exclude_newer(self) -> None:
-        with patch("open_workspace_builder.security.quarantine.date") as mock_date:
-            mock_date.today.return_value = date(2026, 4, 1)
-            mock_date.side_effect = lambda *a, **kw: date(*a, **kw)
-            result = generate_uv_toml(quarantine_days=7)
-        assert result == {"exclude-newer": "2026-03-25"}
-
-    def test_dict_structure(self) -> None:
-        result = generate_uv_toml()
-        assert "exclude-newer" in result
-        assert isinstance(result["exclude-newer"], str)
 
 
 # ── check_pin_advancements ──────────────────────────────────────────────
@@ -232,8 +185,8 @@ class TestRecordBypass:
 # ── WorkspaceBuilder integration ─────────────────────────────────────────
 
 
-class TestBuilderDeploysUvToml:
-    def test_generates_uv_toml(self, tmp_path: Path, content_root: Path) -> None:
+class TestBuilderWritesNoUvToml:
+    def test_workspace_has_no_uv_toml(self, tmp_path: Path, content_root: Path) -> None:
         from open_workspace_builder.config import Config
         from open_workspace_builder.engine.builder import WorkspaceBuilder
 
@@ -242,12 +195,11 @@ class TestBuilderDeploysUvToml:
         builder = WorkspaceBuilder(config, content_root)
         builder.build(target)
 
-        uv_toml = target / "uv.toml"
-        assert uv_toml.exists()
-        content = uv_toml.read_text(encoding="utf-8")
-        assert "exclude-newer" in content
+        # It would apply to every project below the workspace root and break
+        # `uv sync --locked` in those locked without it.
+        assert not (target / "uv.toml").exists()
 
-    def test_skips_existing_uv_toml(self, tmp_path: Path, content_root: Path) -> None:
+    def test_existing_uv_toml_is_left_alone(self, tmp_path: Path, content_root: Path) -> None:
         from open_workspace_builder.config import Config
         from open_workspace_builder.engine.builder import WorkspaceBuilder
 
@@ -261,9 +213,7 @@ class TestBuilderDeploysUvToml:
         builder = WorkspaceBuilder(config, content_root)
         builder.build(target)
 
-        # Should not overwrite
-        content = uv_toml.read_text(encoding="utf-8")
-        assert "2020-01-01" in content
+        assert uv_toml.read_text(encoding="utf-8") == 'exclude-newer = "2020-01-01"\n'
 
 
 # ── CLI tests ────────────────────────────────────────────────────────────
@@ -329,7 +279,7 @@ class TestDataclassImmutability:
         mock_resp.__enter__ = MagicMock(return_value=mock_resp)
         mock_resp.__exit__ = MagicMock(return_value=False)
         # Emulate streaming: read(n) returns min(n, len(oversize)).
-        mock_resp.read.side_effect = lambda n=-1: (oversize if n == -1 else oversize[:n])
+        mock_resp.read.side_effect = lambda n=-1: oversize if n == -1 else oversize[:n]
 
         with patch(
             "open_workspace_builder.security.quarantine.urlopen",

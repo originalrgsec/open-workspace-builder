@@ -1,6 +1,7 @@
-# Weekly grouped update PRs with a 7-day cooldown that mirrors the uv
-# `exclude-newer = "7 days"` supply-chain quarantine. Security updates are
-# exempt from the cooldown. No auto-merge: every PR goes through CI and review.
+# Weekly grouped update PRs with a cooldown of at least the 7-day supply-chain
+# quarantine. Security updates are exempt from the cooldown. No auto-merge:
+# every PR goes through CI and review. A cooldown is not proof of age: check the
+# release date of every GitHub Action by hand.
 version: 2
 updates:
 
@@ -8,8 +9,32 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # Longer than the quarantine on purpose. `exclude-newer` in pyproject.toml is
+    # a fixed date, so a release newer than that date cannot be resolved and
+    # fails the job. With 30 days the job stays green for about three weeks after
+    # each move of the date. See docs/contributing/quarantine-history.md.
     cooldown:
-      default-days: 7
+      default-days: 30
+    # Newer versions of these conflict with each other: semgrep pins an exact mcp
+    # below our security floor, and older semgrep caps tomli below what the other
+    # two need. pip-audit in CI still fails on any advisory for them, whether or
+    # not GitHub applies these rules to security updates.
+    ignore:
+      - dependency-name: "semgrep"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
+      - dependency-name: "pip-audit"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
+      - dependency-name: "cyclonedx-python-lib"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
     open-pull-requests-limit: 5
     groups:
       python-dependencies:
