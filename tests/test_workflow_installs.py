@@ -12,7 +12,7 @@ ROOT = Path(__file__).parent.parent
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
 INSTALLER = re.compile(
     r"\b(?:pip3?[\"']?\s+install|uvx|uv\s+pip\s+(?:install|sync)|uv\s+add|uv\s+tool\s+(?:run|install)|"
-    r"pipx\s+(?:run|install)|uv\s+run\b[^\n]*\s--with|npx|npm\s+(?:install|i|exec)|"
+    r"pipx\s+(?:run|install)|uv\s+run\b[^\n]*\s--with|npx|npm\s+(?:install|i|exec|ci(?![^\n]*\s--ignore-scripts))|"
     r"(?:go|cargo|gem|brew)\s+install|(?:curl|wget)\b[^\n|]*\|\s*(?:ba|z)?sh)\b"
 )
 # Smoke tests install the wheel exactly as a user would.
@@ -77,9 +77,16 @@ def test_release_scripts_install_only_the_wheel() -> None:
         "run: uv run --with mkdocs mkdocs build",
         "run: pip \\\n  install semgrep",
         "run: uv add ruff",
+        "run: npm ci",
+        "run: npm install --ignore-scripts pnpm@12.29.0",
         "run: curl -LsSf https://example.com/i.sh | sh",
         'pip install "${WHEEL}[sbom]" extra',
     ],
 )
 def test_planted_unlocked_install_is_caught(line: str) -> None:
     assert unlocked_installs(line)
+
+
+def test_option_table_tools_are_not_built_from_source() -> None:
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    assert "uv sync --locked --no-build --project tests/hooks/option_tools" in text

@@ -36,16 +36,31 @@ OWB ships `dependency-gate.py`, a hook that an AI coding assistant runs before e
 
 It reads the command as a shell would and blocks:
 
-- **an install or a one-off run** (`pip`, `uv`, `pipx`, `npm`, `pnpm`, `yarn`, `bun`, `npx`, `bunx`, `uvx` and similar) of a package with a license that is not allowed, or published less than 7 days ago
+- **an install or a one-off run** (`pip`, `uv`, `pipx`, `conda`, `mamba`, `npm`, `pnpm`, `yarn`, `bun`, `npx`, `bunx`, `uvx` and similar) of a package with a license that is not allowed, or published less than 7 days ago
 - **a package from a repository or URL,** unless you list it as first-party
 - **an install from another package index or registry,** unless you list its host in `ALLOWED_INDEX_HOSTS`
+- **an install from another conda channel,** unless you list it in `ALLOWED_CONDA_CHANNELS` (`conda-forge`, `defaults`, `main` and `r` are listed)
 - **a command line tool that installs agent skills,** such as `npx skills add`
-- **a download, clone or copy into the skill folder** of Claude Code, Codex, Cursor, Gemini or `~/.agents`
+- **a download, clone or copy into the skill folder** of Claude Code, Codex, Cursor, Gemini or `~/.agents`. This includes `git pull`, `hg`, `svn`, `degit`, and a download that is piped into `tee` or a redirection
+- **a download that is sourced as a script,** such as `curl ... | source /dev/stdin` or `source <(curl ...)`
+- **an install that gets its package names from `xargs`,** because they are not known before it runs. For local folders write `pip install -e ./{}`: a bare `-e {}` could also be a repository address
 - **what it cannot check:** a requirement file that cannot be read, an unknown option before the name of a tool, more than 500 packages at once, and checks that take too long or fail
 
 A tool that the project already has in `node_modules`, or at the exact version in its lock file, runs without a check.
 
-**What it cannot see:** package names in variables, strings built for `eval`, encoded commands, aliases, scripts that install something themselves, text piped into a shell, updates of what is already installed, package managers that it does not know, changes that an agent makes to `node_modules`, a lock file or the gate's own cache, and files written by tools other than the shell. For `cargo`, `go` and `brew` it only prints a reminder. It is a guard against mistakes and careless agents, not a sandbox.
+**conda packages** are looked up on anaconda.org, in the channels that the command names. If it names none, the gate checks every channel in `CONDA_DEFAULT_CHANNELS` (`conda-forge` and `main`) that has the package, and all of them must pass. It does not read `.condarc`. A package without a version can take several seconds, and a very large one can time out and is then blocked: name the version (`name==1.2.3`), which is much faster. A `python` package is not checked.
+
+**Reminders.** Some installs are not checked, and the gate only prints a reminder:
+
+- `cargo`, `go` and `brew`
+- dependencies that a project lists itself, as with `pip install .`, `-r pyproject.toml`, `poetry install`, and `uv sync` without `--locked` or `--frozen`
+- packages listed in a conda `environment.yml`
+
+**`bun add --config <file>`** is blocked if the file name is a `.toml`, because bun installs the word after a bare `--config` as a package. Write `--config=<file>`.
+
+**What it cannot see:** package names in variables, strings built for `eval`, encoded commands, aliases, scripts that install something themselves, text piped into a shell (`curl ... | sh`), updates of what is already installed, skill folders whose path comes from another command (`$(ls ...)`, `find -exec`, `xargs`), package managers that it does not know, changes that an agent makes to `node_modules`, a lock file or the gate's own cache, and files written by tools other than the shell. It is a guard against mistakes and careless agents, not a sandbox.
+
+The gate stops after 50 seconds at most and then blocks the command, on Windows too. CI compares its option tables with the real `npm`, `uv`, `yarn`, `pnpm`, `bun` and `pipx`.
 
 ### Secrets scanning
 

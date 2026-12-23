@@ -109,7 +109,7 @@ Scans only files modified during the current session. Use at session end for ong
 
 ### Step 2: Run Detection Patterns
 
-Invoke `scripts/scan.py` with the resolved vault root and memory root:
+Invoke `scripts/scan.py` with the resolved vault root and memory root. Exit code 2 means some files could not be scanned (listed on stderr): report the scan as incomplete, never as clean.
 
 ```bash
 python scripts/scan.py --mode full \

@@ -59,23 +59,6 @@ class PinStatus:
     scan_passed: bool | None  # None = not yet scanned
 
 
-def compute_exclude_newer(quarantine_days: int = 7) -> str:
-    """Return ISO 8601 date string for today minus *quarantine_days*."""
-    cutoff = date.today() - timedelta(days=quarantine_days)
-    return cutoff.isoformat()
-
-
-def generate_uv_toml(quarantine_days: int = 7) -> dict[str, str]:
-    """Return uv.toml content as a dict with ``exclude-newer`` set."""
-    return {"exclude-newer": compute_exclude_newer(quarantine_days)}
-
-
-def render_uv_toml(quarantine_days: int = 7) -> str:
-    """Return uv.toml content as a TOML-formatted string."""
-    config = generate_uv_toml(quarantine_days)
-    return f'exclude-newer = "{config["exclude-newer"]}"\n'
-
-
 # ── Lock file parsing ────────────────────────────────────────────────────
 
 

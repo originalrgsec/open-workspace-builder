@@ -2,6 +2,29 @@
 
 The 7-day package quarantine is the `exclude-newer` setting in `pyproject.toml`. This page records why it moved. Each advance is deliberate; entries before 2026-12-22 were moved here, lightly edited, from `uv.toml`.
 
+## Dependabot and the fixed date
+
+The weekly Dependabot `uv` job tries the newest version of each direct dependency on its own and fails if any one of them cannot be resolved. On 2026-12-23 four could not (runs 51270504857 and 51364667824):
+
+| Package | Cause | What was done |
+|---|---|---|
+| google-auth-oauthlib 1.6.0 | Published after the `exclude-newer` date, so uv may not see it. Any package can hit this once the date is old | The cooldown for `uv` is 30 days instead of 7 |
+| semgrep 1.189.0 | Requires exactly `mcp==1.29.0`; our floor is 1.30.0, which closes four CVEs | Ignored for version updates |
+| pip-audit 2.10.1, cyclonedx-python-lib 11.x | Need a newer `tomli` than the locked semgrep 1.79.0 allows | Ignored for version updates |
+
+The job stays green while the date is less than 30 days old. If it fails with "there is no version of ...", move the date as below. `uv lock --upgrade` also updates the ignored packages as far as the constraints allow. When semgrep accepts mcp 1.30 or later, remove the three `ignore` entries from `.github/dependabot.yml`.
+
+The date itself is never removed or loosened to make the job pass. To move it: set `exclude-newer` to a UTC time at least 7 days in the past, run `uv lock --upgrade`, run the tests and the dependency scan, and add an entry here.
+
+## 2026-12-23
+
+Advanced from 2026-12-15T12:00:00Z to 2026-12-16T00:00:00Z and upgraded every package (replaces Dependabot PR #34). No quarantine override.
+
+- semgrep, mcp, pip-audit and cyclonedx-python-lib did not move; see the table above. The `mcp<2` limit stays: PR #34 would have raised it to `<3`.
+- New major versions, all transitive: cryptography 51, openai 3, huggingface-hub 2, protobuf 7, python-dateutil 4, rich 15, sse-starlette 4, more-itertools 11, zipp 4.
+- New packages, all transitive: httpx2, httpcore2, httpx2-jsfetch (published by the pydantic project, required by openai and huggingface-hub), truststore, opentelemetry-api, tzdata. All have permissive licenses.
+- Ruff 0.17 enforces 407 rules by default instead of 59 and drops 17 of the old ones. `pyproject.toml` now names the previous set, so the enforced rules are unchanged.
+
 ## 2026-12-22
 
 Advanced from 2026-11-13 to 2026-12-15T12:00:00Z to admit bracex 3.3 and filelock 4.6.1. No quarantine override. `uv.toml` was removed: with both files present, uv warned that the version floors in `pyproject.toml` were ignored. They were in fact applied, but the warning invited a change that would have disabled them.

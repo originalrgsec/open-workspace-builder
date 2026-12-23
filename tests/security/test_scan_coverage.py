@@ -363,8 +363,10 @@ class TestInstallPathsStayStrict:
         return path
 
     def _scanner(self, name: str, **kwargs) -> Scanner:
+        return self._with_locked(Scanner(**kwargs), name)
+
+    def _with_locked(self, scanner: Scanner, name: str) -> Scanner:
         """A real scanner that finds locked.md unreadable, as a race or an ACL would."""
-        scanner = Scanner(**kwargs)
         if name != "locked.md":
             return scanner
         real = scanner.scan_file
@@ -433,6 +435,7 @@ class TestInstallPathsStayStrict:
         from open_workspace_builder.config import load_config
         from open_workspace_builder.engine import migrator
         from open_workspace_builder.engine.builder import WorkspaceBuilder
+        from open_workspace_builder.security.install_scan import InstallScanner
 
         content = tmp_path / "root"
         package = Path(migrator.__file__).resolve().parent.parent
@@ -443,7 +446,9 @@ class TestInstallPathsStayStrict:
         WorkspaceBuilder(config, content, dry_run=False).build(workspace)
         skill = next(iter(sorted((content / "content" / "skills").iterdir())))
         self._bad_file(skill, name)
-        monkeypatch.setattr(migrator, "Scanner", lambda **kw: self._scanner(name, **kw))
+        monkeypatch.setattr(
+            migrator, "InstallScanner", lambda c: self._with_locked(InstallScanner(c), name)
+        )
         report = migrator.migrate_workspace(
             workspace, config=config, content_root=content, accept_all=True
         )
