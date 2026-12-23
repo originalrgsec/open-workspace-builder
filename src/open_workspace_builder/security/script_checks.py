@@ -40,6 +40,7 @@ _OPENING = {")": "(", "]": "[", "}": "{"}
 _UNFINISHED_LINE = re.compile(r"(\\|=[ \t]{0,20})\r?\n")
 _MAX_CALL_CHARS = 16_000
 # Data handed to a program is not a command, unless the program is an interpreter.
+_MAX_DATA_CHARS = 200
 _AS_DATA = re.compile(r"\b(?:input|env)\s*[=:][^,]*$")
 _INTERPRETER = re.compile(r"\b(?:ba|z|da)?sh\b|\b(?:python|node|ruby|perl|php|pwsh|powershell)")
 _CHILD_PROCESS = re.compile(
@@ -145,6 +146,12 @@ def _executes_decoded(content: str) -> ScanFlag | None:
         hits.sort()
     line_ends = [m.start() for m in re.finditer("\n", joined)]
     data: ScanFlag | None = None
+    data_from: dict[int, int] = {}  # Where "input=" starts, for each value after one.
+    for position, _ in hits:
+        offset = max(0, position - _MAX_DATA_CHARS)
+        given = _AS_DATA.search(joined[offset:position])
+        if given:
+            data_from[position] = offset + given.start()
     for match in _EXECUTE.finditer(joined):
         start = match.end()
         line = bisect_left(line_ends, start)
@@ -152,19 +159,26 @@ def _executes_decoded(content: str) -> ScanFlag | None:
         end = min(end, closes.get(start - 1, end))
         if joined.startswith("=", start):
             continue
+        interpreter = _INTERPRETER.search(joined[start : start + _MAX_DATA_CHARS])
         first = bisect_left(hits, (start, ""))
         for position, name in hits[first : first + 50]:
             if position >= end:
                 break
-            evidence = f"executes decoded value {name!r}" if name else "executes a decoded value"
-            before = joined[max(start, position - 2000) : position]
-            number = _line(content, match.start())
-            if not _AS_DATA.search(before) or _INTERPRETER.search(before):
-                text = "Script decodes a hidden value and executes it"
-                return _flag("critical", number, evidence, text)
+            value = f"decoded value {name!r}" if name else "a decoded value"
+            if interpreter or data_from.get(position, -1) < start:
+                return _flag(
+                    "critical",
+                    _line(content, match.start()),
+                    f"executes {value}",
+                    "Script decodes a hidden value and executes it",
+                )
             if data is None:
-                text = "Script passes a decoded value to another program"
-                data = _flag("warning", number, evidence.replace("executes", "passes on"), text)
+                data = _flag(
+                    "warning",
+                    _line(content, match.start()),
+                    f"passes on {value}",
+                    "Script passes a decoded value to another program",
+                )
     return data
 
 

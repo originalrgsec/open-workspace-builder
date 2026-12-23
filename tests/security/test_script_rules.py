@@ -438,6 +438,7 @@ def test_whole_file_checks_stay_fast(tmp_path: Path) -> None:
         "exec(atob(" * 90_000,
         "Buffer.from(" * 80_000,
         "exec(input=atob(" * 60_000,
+        "exec(input=cat,env=atob(" * 40_000,
     ):
         start = time.monotonic()
         _verdict(tmp_path, "a.js", text)
