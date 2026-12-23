@@ -938,6 +938,15 @@ class ReputationLedger:
 - SHAs resolved 2026-05-02 against upstream tag refs via `gh api repos/<owner>/<repo>/git/ref/tags/<tag>`. Action-pin convention documented in the `ci.yml` header comment: `uses: <owner>/<repo>@<40-char-SHA>  # vX.Y.Z (or branch ref) as of YYYY-MM-DD`. Companion vault decision: `decisions/DRN-084-volcanix-branding-namespace.md` (cross-project namespace ADR; closes TD-CROSS-001 AC-1, AC-2, AC-4 audit-only subset).
 - Deviation from sprint plan: sprint plan called for three commits (SHA-pin, concurrency, branch protection). Branch protection is an `gh api` call rather than a code commit, so the PR collapses to one CI-hardening code commit (`d2d8a87`) plus the prep commit (`26c239d`). Branch protection runs post-merge as documented in `docs/releases/v1.18.2.md`. Single combined commit rationale: SHA-pin and concurrency edits touch the same four workflow files and review cleanly together as one "CI hardening" change.
 
+### Sprint 36 (December 2026): Skill Supply-Chain Hygiene
+The number 36 was used in May for the cross-account work above.
+
+- Stories: OWB-S156 to OWB-S163 and OWB-SEC-007.
+- Goal: Close the gaps that a hostile agent skill could use: folder scans that skipped most files, scripts that were never read, and installs that the dependency gate did not recognize.
+- Version: v1.19.0 (folder scans, script rules, locked build tools) and v1.20.0 (dependency gate, supply-chain policy).
+- Security advisory: GHSA-w4hw-f65f-h832 covers folder scans in v1.18.5 and earlier.
+- The website is now checked after each deployment: every published page must match the build.
+
 ## Open Questions
 
 1. Should the CLI use `click` or `argparse`? Click provides a cleaner subcommand model but adds a dependency. Argparse is stdlib but verbose for this many subcommands. Recommendation: click.
