@@ -196,7 +196,7 @@ Layer 3 requires a configured model in `models.security_scan` and the `llm` extr
 pip install "open-workspace-builder[llm]"
 ```
 
-Without the extra, layers 1 and 2 still provide coverage for the most common attack patterns.
+Without the extra, layers 1 and 2 still provide coverage for the most common attack patterns. Pass `--layers 1,2` in that case: a scan that is configured for Layer 3 and cannot run it is reported as incomplete and exits 1.
 
 ## Using as a Library
 

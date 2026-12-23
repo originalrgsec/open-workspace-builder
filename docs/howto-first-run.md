@@ -204,7 +204,7 @@ Before touching the live vault, run these checks against the migrated copy:
 
 ```bash
 # Security scan
-owb security scan "$TEST_VAULT" -o "$WORK_DIR/security-report.json"
+owb security scan "$TEST_VAULT" --layers 1,2 -o "$WORK_DIR/security-report.json"
 echo "Exit code: $?"   # 0 = clean, 1 = empty or incomplete, 2 = issues
 
 # Bootstrap intact
@@ -237,7 +237,7 @@ Then:
 owb diff "$LIVE_VAULT" -o /tmp/live-diff-report.json
 owb migrate "$LIVE_VAULT"
 owb diff "$LIVE_VAULT"            # confirm converged
-owb security scan "$LIVE_VAULT"   # confirm clean
+owb security scan "$LIVE_VAULT" --layers 1,2   # confirm clean
 ```
 
 **Verify:** Diff returns exit code 0. Obsidian opens with no broken links.

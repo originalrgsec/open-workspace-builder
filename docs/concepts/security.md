@@ -12,7 +12,10 @@ The first layer validates file properties without reading content. It catches na
 
 The second layer applies regex patterns against file content. The default pattern set (`owb-default`) includes 63 patterns in 13 categories, among them data exfiltration, persistence, prompt injection, jailbreaks, privilege escalation, sensitive paths, hidden markdown, MCP manipulation, and downloaded or decoded content that is executed.
 
-Scripts and `package.json` also get whole-file checks that no single line can answer, such as a value that is decoded in one place and executed in another.
+Scripts and `package.json` also get whole-file checks that no single line can answer, such as a value that is decoded in one place and executed in another. They follow:
+
+- a decoded or downloaded value through variables, through helper functions in the same file, into a PowerShell pipeline and into the input of a shell or other interpreter
+- a file that a shell, Python or PowerShell script downloads or decodes on one line and runs on another
 
 Patterns are loaded from an extensible registry. You can add project-specific pattern files to the registry overlay directory for custom detection rules.
 
@@ -28,17 +31,24 @@ pip install "open-workspace-builder[llm]"
 
 Without the extra, Layers 1 and 2 still provide coverage for the most common attack patterns.
 
+The default configuration selects all three layers. If Layer 3 is selected and cannot run, the scan is incomplete and never ends as clean. To leave it out on purpose, pass `--layers 1,2` or set `security.scanner_layers: [1, 2]`.
+
+The MCP tool `owb_security_scan` runs the configured layers too. It asks for confirmation, with a token estimate, before Layer 3 runs.
+
 ## What a Directory Scan Covers
 
-`owb security scan` opens every markdown file, script and `package.json` below the folder, including inside `node_modules`. A symbolic link that leaves the folder is not followed and makes the scan incomplete.
+`owb security scan` opens every markdown file, script and `package.json` below the folder, including inside `node_modules`. A file with no extension counts as a script if it starts with `#!`, is executable, or is anywhere inside a folder named `scripts`, `hooks` or `bin`. A symbolic link that leaves the folder is not followed and makes the scan incomplete.
 
-The report lists what was not checked and why. A folder with nothing to check, an unreadable file or a limit that was reached never ends as clean. The [CLI reference](../reference/cli.md#owb-security-scan) lists file types, limits and exit codes.
+The report lists what was not checked and why. Files of other types are counted and named, and do not make the scan incomplete. The MCP tool names the first 200. A folder with nothing to check, an unreadable file or a limit that was reached never ends as clean. The [CLI reference](../reference/cli.md#owb-security-scan) lists file types, limits and exit codes.
 
 What the scanner does not do:
 
 - It does not open archives or native executables. It reports that they are there.
-- It does not open other file types, such as `.json`, `.txt`, `.html` or a script with no extension and no `#!` header. It counts them.
-- It does not follow a value through functions, or connect a file that is downloaded with a later command that runs it.
+- It does not open other file types, such as `.json`, `.txt` or `.html`, even when they are executable. It names them, so you can read them yourself.
+- It does not follow a value or a file from one file to another, or through an object, a list or an environment variable.
+- It connects a download with the command that runs it in scripts only. Commands in markdown are read one at a time. In JavaScript it sees only downloads made with `curl` or `wget`. It does not cover `.bat`, `.cmd` and `.vbs`, or a program written inside `python -c`.
+- It does not look inside a downloaded archive, or connect `git clone` or `tar` with a later command.
+- A download that is run is a finding even when the script verifies a checksum first, because the script's author also chose the checksum.
 - Patterns recognize known shapes. A determined author can write around them. A clean result is not proof that a skill is safe.
 
 ## Scanner Integration Points

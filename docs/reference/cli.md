@@ -44,7 +44,7 @@ Files that fail the security scanner are blocked from migration.
 
 Run the three-layer content scanner on files or directories.
 
-A directory is scanned with everything below it, including `node_modules`: markdown, `package.json`, scripts and files that start with a script header (`#!`). Script types are `.py`, `.pyw`, `.sh`, `.bash`, `.zsh`, `.ksh`, `.fish`, `.command`, `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`, `.rb`, `.pl`, `.php`, `.ps1`, `.psm1`, `.bat`, `.cmd` and `.vbs`. Other types are counted and not opened. A native executable is a finding. An archive or a bundled `node_modules` folder is a warning.
+A directory is scanned with everything below it, including `node_modules`: markdown, `package.json`, scripts, files that start with a script header (`#!`), and files with no extension that are executable or inside a folder named `scripts`, `hooks` or `bin`. Script types are `.py`, `.pyw`, `.sh`, `.bash`, `.zsh`, `.ksh`, `.fish`, `.command`, `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`, `.rb`, `.pl`, `.php`, `.ps1`, `.psm1`, `.bat`, `.cmd` and `.vbs`. Other types are not opened. The output counts them and names each one (`NOT CHECKED`, or `out_of_scope_files` in the JSON report). A native executable is a finding. An archive or a bundled `node_modules` folder is a warning.
 
 ```bash
 owb security scan ./path              # scan file or directory
@@ -58,12 +58,12 @@ owb security scan ./path --correlate  # cross-file correlation (requires Layer 3
 owb security scan ./path -o report.json  # write JSON report
 ```
 
-Layers: 1 (structural), 2 (pattern), 3 (semantic/LLM). Layer 3 requires the `llm` package extra and a configured model. SCA and SAST scanners are enabled by default as of v1.2.0.
+Layers: 1 (structural), 2 (pattern), 3 (semantic/LLM). Layer 3 requires the `llm` package extra and a configured model. The default configuration selects all three layers. Without a model, pass `--layers 1,2` or set `security.scanner_layers: [1, 2]`; otherwise the scan is incomplete. Asking for Layer 3 with `--layers` when it cannot run is a usage error. SCA and SAST scanners are enabled by default as of v1.2.0.
 
 Exit codes:
 
 - `2`: something was found.
-- `1`: nothing was found, but the scan is not clean. The folder had nothing to check, or some content was not checked. The output gives each reason.
+- `1`: nothing was found, but the scan is not clean. The folder had nothing to check, some content was not checked, or Layer 3 is configured and could not run. The output gives each reason.
 - `0`: every file in scope was checked and is clean.
 
 Before v1.19.0, a directory scan opened only the `.md` files directly inside it and exited 0 when there were none.

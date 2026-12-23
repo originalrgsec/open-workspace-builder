@@ -142,7 +142,7 @@ class TestScanWithScaFlag:
             "packages_scanned": ["click"],
         }
 
-        result = runner.invoke(owb, ["security", "scan", str(target), "--sca"])
+        result = runner.invoke(owb, ["security", "scan", str(target), "--layers", "1,2", "--sca"])
         assert result.exit_code == 0
 
 
@@ -184,7 +184,7 @@ class TestScanWithSastFlag:
 
         mock_sast.return_value = {"findings": [], "errors": [], "rules_run": 10}
 
-        result = runner.invoke(owb, ["security", "scan", str(target), "--sast"])
+        result = runner.invoke(owb, ["security", "scan", str(target), "--layers", "1,2", "--sast"])
         assert result.exit_code == 0
 
 
@@ -215,7 +215,7 @@ class TestScanBothFlags:
         out = tmp_path / "report.json"
         result = runner.invoke(
             owb,
-            ["security", "scan", str(target), "--sca", "--sast", "-o", str(out)],
+            ["security", "scan", str(target), "--layers", "1,2", "--sca", "--sast", "-o", str(out)],
         )
         assert result.exit_code == 0
         data = json.loads(out.read_text(encoding="utf-8"))
@@ -234,7 +234,9 @@ class TestScanDefaultFlags:
         (target / "clean.md").write_text("hello\n", encoding="utf-8")
 
         out = tmp_path / "report.json"
-        result = runner.invoke(owb, ["security", "scan", str(target), "-o", str(out)])
+        result = runner.invoke(
+            owb, ["security", "scan", str(target), "--layers", "1,2", "-o", str(out)]
+        )
         assert result.exit_code == 0
         data = json.loads(out.read_text(encoding="utf-8"))
         assert "sca" in data

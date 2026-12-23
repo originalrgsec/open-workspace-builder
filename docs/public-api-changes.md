@@ -5,6 +5,38 @@ consecutive open-workspace-builder releases. Downstream consumers
 (claude-workspace-builder and any future packages depending on OWB)
 read this file to absorb breaking changes in their next sprint.
 
+## v1.20.1 → v1.21.0
+
+### Changed: a configured Layer 3 that cannot run makes the scan incomplete
+
+- **Before:** `owb security scan` printed a warning and could exit 0.
+- **After:** it exits 1, or 2 if something was found. `ScanReport.incomplete` is true
+  when layer 3 is selected and `Scanner` was given no `backend`. The new field
+  `ScanReport.semantic_missing` and property `Scanner.semantic_missing` say so.
+  `scan_file` returns the same verdicts as before, so check the property.
+
+**Consumer impact:** the default configuration selects layers 1, 2 and 3. A CI job
+without a model now fails. Pass `--layers 1,2`, set `security.scanner_layers: [1, 2]`,
+or construct `Scanner(layers=(1, 2))`.
+
+### Changed: MCP tool `owb_security_scan`
+
+Without `layers` it runs the configured layers; before, it ran 1 and 2. Layer 3 now
+really runs, after the cost confirmation. If it cannot run, the result is an error with
+`incomplete` true and the reason in `layer3_not_run`.
+
+### Added: names of files that were not opened
+
+`ScanReport.out_of_scope_files`, and `out_of_scope_files` in the JSON report and the MCP
+result. The MCP result names 200 at most and counts the rest in `out_of_scope_not_named`.
+The JSON report also has `layer3_not_run`, and `incomplete` for a single file.
+`Enumeration.out_of_scope` is now a read-only property.
+
+### Changed: more files are opened
+
+A file with no extension and no script header is scanned if it is executable or inside a
+folder named `scripts`, `hooks` or `bin`.
+
 ## v1.19.0 → v1.20.0
 
 ### Added: `open_workspace_builder.security.install_commands`

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+from open_workspace_builder.config import Config, SecurityConfig
 
 
 # ── Import guard ─────────────────────────────────────────────────────────
@@ -127,9 +130,23 @@ class TestConfirmation:
 # ── Tool: owb_security_scan ─────────────────────────────────────────────
 
 
+@pytest.fixture()
+def layers_1_2() -> Iterator[None]:
+    """A config that leaves Layer 3 out."""
+    config = Config(security=SecurityConfig(scanner_layers=(1, 2)))
+    with patch("open_workspace_builder.config.load_config", return_value=config):
+        yield
+
+
+@pytest.fixture()
+def layer3_can_run() -> Iterator[None]:
+    with patch("open_workspace_builder.cli._layer3_unavailable_reason", return_value=None):
+        yield
+
+
 class TestSecurityScanTool:
-    def test_default_layers_are_l1_l2(self, tmp_path: Path) -> None:
-        """Without layers specified, runs L1+L2 only and notes L3 available."""
+    def test_configured_layers_are_the_default(self, tmp_path: Path, layers_1_2: None) -> None:
+        """Without layers specified, runs the configured ones and notes that L3 did not run."""
         test_file = tmp_path / "test.md"
         test_file.write_text("# Clean file\nNo issues.", encoding="utf-8")
 
@@ -152,7 +169,7 @@ class TestSecurityScanTool:
         assert result["type"] == "file_scan"
         assert "Layer 3" in result.get("note", "")
 
-    def test_l3_requires_confirmation(self, tmp_path: Path) -> None:
+    def test_l3_requires_confirmation(self, tmp_path: Path, layer3_can_run: None) -> None:
         """L3 request without confirmed=True returns confirmation prompt."""
         test_file = tmp_path / "test.md"
         test_file.write_text("content", encoding="utf-8")
@@ -169,7 +186,7 @@ class TestSecurityScanTool:
         assert "Layer 3" in result["message"]
         assert "tokens" in result["message"]
 
-    def test_l3_confirmed_executes(self, tmp_path: Path) -> None:
+    def test_l3_confirmed_executes(self, tmp_path: Path, layer3_can_run: None) -> None:
         """L3 with confirmed=True proceeds to scan."""
         test_file = tmp_path / "test.md"
         test_file.write_text("content", encoding="utf-8")
@@ -189,10 +206,11 @@ class TestSecurityScanTool:
             result = tool_fn(path=str(test_file), layers=[1, 2, 3], confirmed=True)
 
         assert MockScanner.call_args.kwargs["layers"] == (1, 2, 3)
+        assert MockScanner.call_args.kwargs["backend"] is not None
         assert result["type"] == "file_scan"
         assert "requires_confirmation" not in result
 
-    def test_directory_scan(self, tmp_path: Path) -> None:
+    def test_directory_scan(self, tmp_path: Path, layers_1_2: None) -> None:
         """Directory path returns directory_scan type."""
         (tmp_path / "a.md").write_text("a", encoding="utf-8")
 

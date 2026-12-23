@@ -17,6 +17,9 @@ except ImportError:
 # Token estimate per item for L3 semantic analysis (configurable)
 L3_TOKENS_PER_ITEM = 2000
 
+# Files of other types named in one answer; the rest are counted
+MAX_NAMED_FILES = 200
+
 # Batch confirmation threshold
 BATCH_CONFIRM_THRESHOLD = 10
 
@@ -79,12 +82,17 @@ def _serialize_scan_verdict(verdict: Any) -> dict[str, Any]:
 
 def _serialize_scan_report(report: Any) -> dict[str, Any]:
     """Serialize a ScanReport to a JSON-compatible dict."""
+    from open_workspace_builder.security.enumerate import display_name
+
+    unopened = list(report.out_of_scope_files)
     return {
         "directory": report.directory,
         "verdicts": [_serialize_scan_verdict(v) for v in report.verdicts],
         "summary": dict(report.summary),
         "files_checked": report.files_checked,
         "out_of_scope": report.out_of_scope,
+        "out_of_scope_files": [display_name(p) for p in unopened[:MAX_NAMED_FILES]],
+        "out_of_scope_not_named": max(0, len(unopened) - MAX_NAMED_FILES),
         "skipped": [{"path": s.path, "reason": s.reason} for s in report.skipped],
     }
 
@@ -144,16 +152,21 @@ def create_server() -> FastMCP:
         """Scan files for security issues using OWB's multi-layer scanner.
 
         Layers: 1=structural checks, 2=pattern matching, 3=LLM semantic analysis.
-        L1+L2 run by default. L3 requires explicit opt-in and confirmation.
+        The configured layers run by default. L3 costs tokens and needs confirmation.
+        If L3 is selected and cannot run, the result is incomplete and not clean.
         """
+        from open_workspace_builder.cli import _layer3_unavailable_reason
         from open_workspace_builder.config import load_config
         from open_workspace_builder.security.scanner import scan_limits
 
-        effective_layers = tuple(layers) if layers else (1, 2)
-        security_config = load_config().security
+        config = load_config()
+        security_config = config.security
+        effective_layers = tuple(layers) if layers else tuple(security_config.scanner_layers)
+        unavailable = _layer3_unavailable_reason(config) if 3 in effective_layers else None
+        runs_layer3 = 3 in effective_layers and unavailable is None
 
         # L3 confirmation gate
-        if 3 in effective_layers and not confirmed:
+        if runs_layer3 and not confirmed:
             target = Path(path)
             item_count = _count_scannable_items(target, scan_limits(security_config))
             token_estimate = item_count * L3_TOKENS_PER_ITEM
@@ -169,8 +182,8 @@ def create_server() -> FastMCP:
                 include_sast=include_sast,
             )
 
-        # Batch confirmation gate (L1+L2 only, not for L3 which has its own gate)
-        if 3 not in effective_layers:
+        # Batch confirmation gate (not for L3, which has its own gate)
+        if not runs_layer3:
             target = Path(path)
             item_count = _count_scannable_items(target, scan_limits(security_config))
             if item_count >= BATCH_CONFIRM_THRESHOLD and not confirmed:
@@ -185,7 +198,12 @@ def create_server() -> FastMCP:
 
         from open_workspace_builder.security.scanner import Scanner, is_incomplete
 
-        scanner = Scanner(layers=effective_layers, security_config=security_config)
+        backend = None
+        if runs_layer3:
+            from open_workspace_builder.llm.backend import ModelBackend
+
+            backend = ModelBackend(models_config=config.models)
+        scanner = Scanner(layers=effective_layers, backend=backend, security_config=security_config)
         target = Path(path)
 
         if target.is_file():
@@ -200,17 +218,21 @@ def create_server() -> FastMCP:
             result = {"type": "directory_scan", **_serialize_scan_report(report)}
             incomplete = report.incomplete
 
+        incomplete = incomplete or unavailable is not None
         result["incomplete"] = incomplete
+        result["layer3_not_run"] = unavailable
         if incomplete:
             result["error"] = (
                 "Some content was not checked, or there was nothing to check. "
                 "This is not a clean result."
             )
+            if unavailable is not None:
+                result["error"] += f" Layer 3 was selected but did not run: {unavailable}."
 
         # Note L3 availability if not used
         if 3 not in effective_layers:
             result["note"] = (
-                "Layer 3 (LLM semantic analysis) is available but was not run. "
+                "Layer 3 (LLM semantic analysis) was not selected and did not run. "
                 "Pass layers=[1,2,3] and confirmed=true to enable it."
             )
 

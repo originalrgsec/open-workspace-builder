@@ -2,7 +2,7 @@
 
 One enumerator serves the CLI, the MCP server and its confirmation count, so
 they cannot disagree about what a scan covers. Everything not opened is
-reported with a reason. A scan that skipped something it should have opened is
+reported by name. A scan that skipped something it should have opened is
 ``incomplete`` and must never be read as clean.
 """
 
@@ -74,6 +74,9 @@ NATIVE_SUFFIXES: frozenset[str] = frozenset(
 ARCHIVE_SUFFIXES: frozenset[str] = frozenset(
     {".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".whl", ".asar"}
 )
+# A file with no extension in one of these folders is taken for a script.
+SCRIPT_FOLDERS: frozenset[str] = frozenset({"scripts", "hooks", "bin"})
+_FINDER_MAGIC = b"\x00\x00\x00\x01Bud1"  # .DS_Store
 _NATIVE_MAGIC: tuple[bytes, ...] = (
     b"MZ",  # Windows
     b"\x7fELF",
@@ -122,7 +125,11 @@ class Enumeration:
     skipped: list[SkippedFile] = field(default_factory=list)  # should have been opened
     linked: list[SkippedFile] = field(default_factory=list)
     links: list[tuple[Path, Path]] = field(default_factory=list)  # file link, target
-    out_of_scope: int = 0
+    out_of_scope_files: list[Path] = field(default_factory=list)
+
+    @property
+    def out_of_scope(self) -> int:
+        return len(self.out_of_scope_files)
 
     @property
     def incomplete(self) -> bool:
@@ -184,6 +191,35 @@ def _named_in_scope(path: Path) -> bool:
     )
 
 
+def display_name(path: str) -> str:
+    """A file name that cannot forge a line of output or fail to print."""
+    text = path.encode("utf-8", "backslashreplace").decode("utf-8")
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text)
+
+
+def _placed_as_script(path: Path, root: Path) -> bool:
+    """True for a file with no extension that is executable or in a script folder."""
+    if path.suffix not in ("", "."):
+        return False
+    folders = {part.lower() for part in (root.name, *path.relative_to(root).parts[:-1])}
+    if folders & SCRIPT_FOLDERS:
+        return True
+    try:
+        return bool(path.stat().st_mode & 0o111)
+    except OSError:
+        return True  # let the scan open it and report the failure
+
+
+def _is_finder_file(path: Path) -> bool:
+    if path.name != ".DS_Store":
+        return False
+    try:
+        with path.open("rb") as handle:
+            return handle.read(len(_FINDER_MAGIC)) == _FINDER_MAGIC
+    except OSError:
+        return False
+
+
 def _is_script_or_native(path: Path) -> tuple[bool, bool]:
     """Classify a file with no known suffix by its first bytes."""
     try:
@@ -199,7 +235,8 @@ def enumerate_files(root: Path, limits: ScanLimits | None = None) -> Enumeration
     limits = limits or ScanLimits()
     result = Enumeration()
     total = 0
-    for path in _entries(root.resolve(), result):
+    root = root.resolve()
+    for path in _entries(root, result):
         suffix = path.suffix.lower()
         if not _named_in_scope(path):
             script, native = _is_script_or_native(path)
@@ -209,8 +246,8 @@ def enumerate_files(root: Path, limits: ScanLimits | None = None) -> Enumeration
             if suffix in ARCHIVE_SUFFIXES:
                 result.archives.append(path)
                 continue
-            if not script:
-                result.out_of_scope += 1
+            if not script and (_is_finder_file(path) or not _placed_as_script(path, root)):
+                result.out_of_scope_files.append(path)
                 continue
         if len(result.files) >= limits.max_files:
             result.skipped.append(SkippedFile(str(path), f"file limit ({limits.max_files})"))
@@ -229,8 +266,12 @@ def enumerate_files(root: Path, limits: ScanLimits | None = None) -> Enumeration
     # A tool that opens the link sees the target's content under the link's name.
     # Scan it under that name too, unless the target was scanned as the same kind.
     scanned = {(path, path.name.lower()) for path in result.files}
+    reported = {*result.natives, *result.archives}
     for link, target in result.links:
-        if _named_in_scope(link) and (target, link.name.lower()) not in scanned:
+        named = _named_in_scope(link) or (
+            target not in reported and _placed_as_script(link, root) and not _is_finder_file(target)
+        )
+        if named and (target, link.name.lower()) not in scanned:
             if len(result.files) >= limits.max_files:
                 result.skipped.append(SkippedFile(str(link), f"file limit ({limits.max_files})"))
                 break

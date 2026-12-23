@@ -64,6 +64,7 @@ Known false positives are tracked in a suppression registry. The `owb audit chec
 A skill is a folder: instructions, scripts and sometimes a bundled `node_modules`. A hostile skill can keep its instructions ordinary and put the payload in a script. `owb security scan` opens the whole folder and reports:
 
 - a download piped into a shell, or hidden content that is decoded and executed (critical)
+- a script that downloads or decodes something on one line and runs it on another, also through a helper function (critical)
 - a script that both downloads from the network and starts other programs (warning)
 - an npm install hook in `package.json` (warning)
 - a `SKILL.md` that tells the agent to run a bundled script as a setup step (warning)

@@ -158,7 +158,7 @@ ls "$WORKSPACE/.claude/rules/"
 Confirm nothing was introduced that the scanner flags.
 
 ```bash
-owb security scan "$VAULT"
+owb security scan "$VAULT" --layers 1,2
 ```
 
 Exit code 0 = clean. Exit code 1 = empty or incomplete scan. Exit code 2 = issues found. Since v1.19.0 the scan covers the whole vault, so it can report files that earlier versions never opened. If issues appear on files that were just migrated, investigate before proceeding.
@@ -187,7 +187,7 @@ pip install --upgrade open-workspace-builder
 owb diff "$VAULT"                      # see what changed
 owb migrate "$VAULT" --accept-all      # apply all clean changes
 owb init -t "$WORKSPACE"               # rebuild ECC
-owb security scan "$VAULT"             # verify clean
+owb security scan "$VAULT" --layers 1,2             # verify clean
 owb diff "$VAULT"                      # confirm converged
 ```
 

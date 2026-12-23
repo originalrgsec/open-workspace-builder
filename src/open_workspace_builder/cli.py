@@ -648,7 +648,9 @@ def scan(
 
     Exit codes: 0 when everything was checked and is clean, 2 when any issue
     is found, 1 when nothing was found to check or something was not checked.
+    That includes Layer 3 when the config enables it and it cannot run.
     """
+    from open_workspace_builder.security.enumerate import display_name
     from open_workspace_builder.security.scanner import Scanner, has_finding, is_incomplete
 
     config = load_config(config_path, cli_name=ctx.obj.get("cli_name"))
@@ -665,6 +667,7 @@ def scan(
 
     # Construct ModelBackend for Layer 3 if requested.
     backend = None
+    unavailable: str | None = None
     effective_layers = layer_nums if layer_nums is not None else config.security.scanner_layers
     if 3 in effective_layers:
         unavailable = _layer3_unavailable_reason(config)
@@ -679,7 +682,8 @@ def scan(
         else:
             click.echo(
                 f"WARNING: Layer 3 (semantic) is enabled in config but will NOT run: "
-                f"{unavailable}. Verdicts below reflect Layers 1-2 only.",
+                f"{unavailable}. Verdicts below reflect Layers 1-2 only, so the scan is "
+                f"incomplete. Pass --layers 1,2 to leave Layer 3 out.",
                 err=True,
             )
 
@@ -691,9 +695,11 @@ def scan(
     target = Path(path)
     if target.is_file():
         verdict = scanner.scan_file(target, allow_scripts=True)
-        incomplete = is_incomplete(verdict)
+        incomplete = is_incomplete(verdict) or scanner.semantic_missing
         report_data: dict = {
             "file": verdict.file_path,
+            "incomplete": incomplete,
+            "layer3_not_run": unavailable,
             "verdict": verdict.verdict,
             "flags": [
                 {
@@ -716,7 +722,9 @@ def scan(
             "summary": report.summary,
             "files_checked": report.files_checked,
             "out_of_scope": report.out_of_scope,
+            "out_of_scope_files": list(report.out_of_scope_files),
             "incomplete": report.incomplete,
+            "layer3_not_run": unavailable,
             "skipped": [{"path": s.path, "reason": s.reason} for s in report.skipped],
             "linked": [{"path": s.path, "reason": s.reason} for s in report.linked],
             "verdicts": [
@@ -746,6 +754,8 @@ def scan(
             f"not checked; {len(report.linked)} link(s) inside the folder; "
             f"{len(report.skipped)} skipped"
         )
+        for name in report.out_of_scope_files:
+            click.echo(f"  NOT CHECKED {display_name(name)}")
         for skipped in report.skipped:
             click.echo(f"  SKIPPED {skipped.path}: {skipped.reason}")
         incomplete = report.incomplete

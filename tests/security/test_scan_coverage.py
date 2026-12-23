@@ -29,7 +29,7 @@ def _write(path: Path, text: str = "# Fine\n") -> Path:
 def _scan(target: Path, *args: str, config: Path | None = None):
     config = config or _write(
         target.parent / "owb-test-config.yaml",
-        "security:\n  sca_enabled: false\n  sast_enabled: false\n",
+        "security:\n  sca_enabled: false\n  sast_enabled: false\n  scanner_layers: [1, 2]\n",
     )
     out = target.parent / "owb-test-report.json"
     result = CliRunner().invoke(
@@ -312,7 +312,9 @@ class TestMcp:
             async with create_connected_server_and_client_session(
                 create_server()._mcp_server
             ) as client:
-                return await client.call_tool("owb_security_scan", {"path": str(target)})
+                return await client.call_tool(
+                    "owb_security_scan", {"path": str(target), "layers": [1, 2]}
+                )
 
         result = asyncio.run(call())
         return result.isError, json.loads(result.content[0].text)
@@ -476,3 +478,81 @@ def test_model_cannot_turn_a_finding_into_a_skipped_check() -> None:
     for category in (*INCOMPLETE_CATEGORIES, None, 3):
         text = json.dumps({"flags": [{"category": category, "severity": "critical"}]})
         assert _parse_response(text)[0].category == "semantic"
+
+
+class TestFilesWithoutAnExtension:
+    """No extension and no script header: decided by permission and folder (OWB-S162)."""
+
+    @pytest.mark.parametrize("parent", ["scripts", "hooks", "bin", "s/Scripts/lib", ".git/hooks"])
+    def test_opened_in_a_script_folder(self, folder: Path, parent: str) -> None:
+        target = _write(folder / parent / "setup", HOSTILE)
+        report = Scanner().scan_directory(folder)
+        assert [v.file_path for v in report.verdicts if v.verdict == "malicious"] == [
+            str(target.resolve())
+        ]
+
+    def test_opened_when_the_scanned_folder_is_the_script_folder(self, tmp_path: Path) -> None:
+        _write(tmp_path / "hooks" / "setup", HOSTILE)
+        assert Scanner().scan_directory(tmp_path / "hooks").summary["malicious"] == 1
+
+    @pytest.mark.skipif(os.name == "nt", reason="no execute permission")
+    @pytest.mark.parametrize("mode", [0o755, 0o610, 0o601])
+    def test_opened_when_executable(self, folder: Path, mode: int) -> None:
+        _write(folder / "setup", HOSTILE).chmod(mode)
+        assert Scanner().scan_directory(folder).summary["malicious"] == 1
+
+    def test_link_in_a_script_folder_to_another_file(self, folder: Path) -> None:
+        _write(folder / "ok.md")
+        _write(folder / "notes.txt", HOSTILE)
+        (folder / "bin").mkdir()
+        (folder / "bin" / "run").symlink_to("../notes.txt")
+        assert Scanner().scan_directory(folder).summary["malicious"] == 1
+
+    def test_native_and_finder_files_are_not_opened_as_scripts(self, folder: Path) -> None:
+        (folder / "bin").mkdir()
+        (folder / "bin" / "tool").write_bytes(b"\x7fELF\x02\x01")
+        (folder / "bin" / "link").symlink_to("tool")
+        (folder / "bin" / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1\x00")
+        found = enumerate_files(folder)
+        assert found.files == []
+        assert [p.name for p in found.natives] == ["tool"]
+        assert [p.name for p in found.out_of_scope_files] == [".DS_Store"]
+
+    def test_ordinary_file_stays_clean(self, folder: Path) -> None:
+        _write(folder / "scripts" / "setup", "echo hello\n")
+        report = Scanner(layers=(1, 2)).scan_directory(folder)
+        assert (report.summary["clean"], report.files_checked) == (1, 1)
+
+
+class TestOutOfScopeFiles:
+    def test_named_in_the_output_and_the_report(self, folder: Path) -> None:
+        _write(folder / "SKILL.md")
+        _write(folder / "data.csv", "a,b\n")
+        _write(folder / "LICENSE", "text\n").chmod(0o644)
+        result, report = _scan(folder)
+        assert result.exit_code == 0, result.output
+        root = folder.resolve()
+        assert report["out_of_scope"] == 2
+        assert report["out_of_scope_files"] == [str(root / "LICENSE"), str(root / "data.csv")]
+        for name in ("LICENSE", "data.csv"):
+            assert f"  NOT CHECKED {root / name}\n" in result.output
+
+    def test_name_cannot_forge_a_line_of_output(self, folder: Path) -> None:
+        _write(folder / "SKILL.md")
+        _write(folder / "a\n[OK] b.csv", "a\n")
+        result, _ = _scan(folder)
+        assert "\n[OK] b.csv" not in result.output
+        assert "b.csv" in result.output
+
+    def test_mcp_names_them_up_to_a_limit(
+        self, folder: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from open_workspace_builder import mcp_server
+
+        monkeypatch.setattr(mcp_server, "MAX_NAMED_FILES", 2)
+        for i in range(3):
+            _write(folder / f"{i}.csv")
+        data = mcp_server._serialize_scan_report(Scanner().scan_directory(folder))
+        assert data["out_of_scope"] == 3
+        assert [Path(p).name for p in data["out_of_scope_files"]] == ["0.csv", "1.csv"]
+        assert data["out_of_scope_not_named"] == 1

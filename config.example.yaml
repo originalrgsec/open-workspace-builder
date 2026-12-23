@@ -59,6 +59,8 @@ skills:
 security:
   active_patterns:
     - owb-default
+  # Layer 3 needs models.security_scan and the llm extra. If it is listed and cannot
+  # run, the scan is incomplete and exits 1. Use [1, 2] to leave it out.
   scanner_layers: [1, 2, 3]
 
 # ──────────────────────────────────────────────────────────────────────────────
