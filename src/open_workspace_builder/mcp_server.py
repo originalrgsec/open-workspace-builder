@@ -152,16 +152,16 @@ def create_server() -> FastMCP:
         """Scan files for security issues using OWB's multi-layer scanner.
 
         Layers: 1=structural checks, 2=pattern matching, 3=LLM semantic analysis.
-        The configured layers run by default. L3 costs tokens and needs confirmation.
+        L1+L2 run by default, and L3 if it is configured. L3 costs tokens and needs confirmation.
         If L3 is selected and cannot run, the result is incomplete and not clean.
         """
         from open_workspace_builder.cli import _layer3_unavailable_reason
-        from open_workspace_builder.config import load_config
+        from open_workspace_builder.config import load_config, selected_layers
         from open_workspace_builder.security.scanner import scan_limits
 
         config = load_config()
         security_config = config.security
-        effective_layers = tuple(layers) if layers else tuple(security_config.scanner_layers)
+        effective_layers = tuple(layers) if layers else selected_layers(config)
         unavailable = _layer3_unavailable_reason(config) if 3 in effective_layers else None
         runs_layer3 = 3 in effective_layers and unavailable is None
 
@@ -231,8 +231,10 @@ def create_server() -> FastMCP:
 
         # Note L3 availability if not used
         if 3 not in effective_layers:
+            chosen = layers or security_config.scanner_layers is not None
             result["note"] = (
-                "Layer 3 (LLM semantic analysis) was not selected and did not run. "
+                f"Layer 3 (LLM semantic analysis) is not {'selected' if chosen else 'configured'}"
+                " and did not run. "
                 "Pass layers=[1,2,3] and confirmed=true to enable it."
             )
 

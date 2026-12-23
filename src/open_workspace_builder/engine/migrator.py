@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from open_workspace_builder.config import Config, load_config
+from open_workspace_builder.config import Config, load_config, selected_layers
 from open_workspace_builder.engine.builder import WorkspaceBuilder
 from open_workspace_builder.engine.differ import FileGap, diff_workspace
 from open_workspace_builder.security.scanner import Scanner, ScanVerdict
@@ -34,6 +34,7 @@ class MigrateReport:
     actions: tuple[MigrateAction, ...] = ()
     summary: dict[str, int] = field(default_factory=dict)
     security_flags: tuple[ScanVerdict, ...] = ()
+    layer3_not_run: str | None = None  # why Layer 3 was selected but missed files
 
 
 def _ecc_relative_path(gap_path: str) -> str | None:
@@ -50,9 +51,9 @@ def _ecc_relative_path(gap_path: str) -> str | None:
     return None
 
 
-def _scan_file(scanner: Scanner, file_path: Path) -> ScanVerdict:
+def _scan_file(scanner: Scanner, file_path: Path, *, semantic: bool = True) -> ScanVerdict:
     """Run the security scanner on a single file."""
-    return scanner.scan_file(file_path)
+    return scanner.scan_file(file_path, semantic=semantic)
 
 
 def _show_preview(ref_path: Path, actual_path: Path | None, category: str) -> str:
@@ -154,8 +155,21 @@ def migrate_workspace(
     if prompt_fn is None:
         prompt_fn = input
 
-    # Set up scanner (layers 1 and 2 minimum; layer 3 if API key available)
-    scanner = Scanner(layers=(1, 2, 3), security_config=config.security)
+    layers = selected_layers(config)
+    layer3_not_run: str | None = None
+    backend = None
+    if 3 in layers:
+        from open_workspace_builder.cli import _layer3_unavailable_reason
+
+        layer3_not_run = _layer3_unavailable_reason(config)
+        if layer3_not_run is None:
+            from open_workspace_builder.llm.backend import ModelBackend
+
+            backend = ModelBackend(models_config=config.models)
+    scanner = Scanner(
+        layers=tuple(sorted({1, 2, *layers})), backend=backend, security_config=config.security
+    )
+    semantic_files = semantic_bytes = 0
 
     # Load trust manifest for first-party ECC content
     trust_manifest = load_trust_manifest(content_root)
@@ -198,7 +212,17 @@ def migrate_workspace(
 
             if not trusted:
                 # Security scan the reference file
-                verdict = _scan_file(scanner, ref_file)
+                semantic = backend is not None and layer3_not_run is None
+                if semantic:
+                    semantic_files += 1
+                    semantic_bytes += ref_file.stat().st_size
+                    if (
+                        semantic_files > config.security.scan_max_semantic_files
+                        or semantic_bytes > config.security.scan_max_semantic_bytes
+                    ):
+                        semantic = False
+                        layer3_not_run = "Layer 3 limit; later files had Layers 1-2 only"
+                verdict = _scan_file(scanner, ref_file, semantic=semantic)
                 if verdict.verdict != "clean":
                     security_flags.append(verdict)
                     action = MigrateAction(
@@ -295,6 +319,7 @@ def migrate_workspace(
         actions=tuple(actions),
         summary=summary,
         security_flags=tuple(security_flags),
+        layer3_not_run=layer3_not_run,
     )
 
 
@@ -327,6 +352,12 @@ def format_migrate_report(report: MigrateReport) -> str:
         lines.append(f"  {icon.get(action.action, '[?]')} {action.path} — {action.reason}")
 
     lines.append(f"\nSummary: {report.summary}")
+
+    if report.layer3_not_run is not None:
+        lines.append(
+            f"\nINCOMPLETE: Layer 3 did not check every file ({report.layer3_not_run}); "
+            "this is not a clean result"
+        )
 
     if report.security_flags:
         lines.append(f"\nSecurity flags: {len(report.security_flags)} file(s) blocked")

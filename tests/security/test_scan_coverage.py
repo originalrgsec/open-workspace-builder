@@ -29,7 +29,7 @@ def _write(path: Path, text: str = "# Fine\n") -> Path:
 def _scan(target: Path, *args: str, config: Path | None = None):
     config = config or _write(
         target.parent / "owb-test-config.yaml",
-        "security:\n  sca_enabled: false\n  sast_enabled: false\n  scanner_layers: [1, 2]\n",
+        "security:\n  sca_enabled: false\n  sast_enabled: false\n",
     )
     out = target.parent / "owb-test-report.json"
     result = CliRunner().invoke(
@@ -312,9 +312,7 @@ class TestMcp:
             async with create_connected_server_and_client_session(
                 create_server()._mcp_server
             ) as client:
-                return await client.call_tool(
-                    "owb_security_scan", {"path": str(target), "layers": [1, 2]}
-                )
+                return await client.call_tool("owb_security_scan", {"path": str(target)})
 
         result = asyncio.run(call())
         return result.isError, json.loads(result.content[0].text)

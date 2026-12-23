@@ -152,7 +152,8 @@ class SecurityConfig:
     """
 
     active_patterns: tuple[str, ...] = ("owb-default",)
-    scanner_layers: tuple[int, ...] = (1, 2, 3)
+    # None means that the user did not choose. Read it through selected_layers().
+    scanner_layers: tuple[int, ...] | None = None
     sca_enabled: bool = True
     sast_enabled: bool = True
     trivy_enabled: bool = False
@@ -281,6 +282,18 @@ class Config:
     stage: StageConfig = field(default_factory=StageConfig)
     enforcement: EnforcementConfig = field(default_factory=EnforcementConfig)
     paths: PathsConfig = field(default_factory=PathsConfig)
+
+
+def selected_layers(config: Config) -> tuple[int, ...]:
+    """The scanner layers to run: the user's choice, or what they configured.
+
+    Layer 3 needs a model, so it is on by default only for a user who named one.
+    """
+    if config.security.scanner_layers is not None:
+        return tuple(config.security.scanner_layers)
+    if config.models.security_scan or config.models.security_scan_cross_file:
+        return (1, 2, 3)
+    return (1, 2)
 
 
 # Mapping of section names to their dataclass types for DRY overlay building.

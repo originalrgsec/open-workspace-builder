@@ -38,7 +38,7 @@ owb migrate ./workspace --accept-all  # batch mode
 owb migrate ./workspace --dry-run     # preview without writing
 ```
 
-Files that fail the security scanner are blocked from migration.
+Files that fail the security scanner are blocked from migration, and the exit code is 2. It is 1 if Layer 3 is [configured](#owb-security-scan) but did not check every file.
 
 ## `owb security scan`
 
@@ -58,7 +58,7 @@ owb security scan ./path --correlate  # cross-file correlation (requires Layer 3
 owb security scan ./path -o report.json  # write JSON report
 ```
 
-Layers: 1 (structural), 2 (pattern), 3 (semantic/LLM). Layer 3 requires the `llm` package extra and a configured model. The default configuration selects all three layers. Without a model, pass `--layers 1,2` or set `security.scanner_layers: [1, 2]`; otherwise the scan is incomplete. Asking for Layer 3 with `--layers` when it cannot run is a usage error. SCA and SAST scanners are enabled by default as of v1.2.0.
+Layers: 1 (structural), 2 (pattern), 3 (semantic/LLM). Layer 3 requires the `llm` package extra and a configured model. Layer 3 is on if you configured it: `models.security_scan` names a model, or `security.scanner_layers` includes 3. Otherwise Layers 1 and 2 run, and the output says that Layer 3 is not configured. If Layer 3 is configured and cannot run, the scan is incomplete and never ends as clean. To leave it out, pass `--layers 1,2` or set `security.scanner_layers: [1, 2]`. Asking for Layer 3 with `--layers` when it cannot run is a usage error. SCA and SAST scanners are enabled by default as of v1.2.0.
 
 Exit codes:
 

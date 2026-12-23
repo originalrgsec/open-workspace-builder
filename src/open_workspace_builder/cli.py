@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 import click
 
-from open_workspace_builder.config import load_config
+from open_workspace_builder.config import load_config, selected_layers
 
 if TYPE_CHECKING:
     from open_workspace_builder.config import Config
@@ -248,7 +248,8 @@ def migrate(
 
     Reviews each changed file interactively. Use --accept-all for batch mode.
     Files that fail security scanning are blocked. Returns exit code 2 if any
-    files are blocked by security.
+    files are blocked by security, and 1 if Layer 3 is configured but did not
+    check every file.
     """
     from open_workspace_builder.engine.migrator import (
         format_migrate_report,
@@ -257,6 +258,13 @@ def migrate(
 
     config = load_config(config_path, cli_name=ctx.obj["cli_name"])
     content_root = _find_content_root()
+
+    if 3 in selected_layers(config):
+        unavailable = _layer3_unavailable_reason(config)
+        if unavailable is not None:
+            _warn_layer3_missing(unavailable)
+    elif config.security.scanner_layers is None:
+        click.echo(_LAYER3_NOT_CONFIGURED, err=True)
 
     report = migrate_workspace(
         Path(vault_path),
@@ -268,6 +276,8 @@ def migrate(
     click.echo(format_migrate_report(report))
 
     has_blocked = report.summary.get("blocked", 0) > 0
+    if not has_blocked and report.layer3_not_run is not None:
+        sys.exit(1)
     sys.exit(2 if has_blocked else 0)
 
 
@@ -550,7 +560,7 @@ def security() -> None:
 @click.option(
     "--layers",
     default=None,
-    help="Comma-separated layer numbers to run (default: from config or 1,2,3).",
+    help="Comma-separated layer numbers to run (default: from config; otherwise 1,2, and 3 if a model is configured).",
 )
 @click.option(
     "--config",
@@ -668,7 +678,7 @@ def scan(
     # Construct ModelBackend for Layer 3 if requested.
     backend = None
     unavailable: str | None = None
-    effective_layers = layer_nums if layer_nums is not None else config.security.scanner_layers
+    effective_layers = layer_nums if layer_nums is not None else selected_layers(config)
     if 3 in effective_layers:
         unavailable = _layer3_unavailable_reason(config)
         if unavailable is None:
@@ -680,15 +690,12 @@ def scan(
             # verdict that silently omits the requested layer.
             raise click.UsageError(f"Layer 3 requested but unavailable: {unavailable}")
         else:
-            click.echo(
-                f"WARNING: Layer 3 (semantic) is enabled in config but will NOT run: "
-                f"{unavailable}. Verdicts below reflect Layers 1-2 only, so the scan is "
-                f"incomplete. Pass --layers 1,2 to leave Layer 3 out.",
-                err=True,
-            )
+            _warn_layer3_missing(unavailable)
+    elif layer_nums is None and config.security.scanner_layers is None:
+        click.echo(_LAYER3_NOT_CONFIGURED, err=True)
 
     try:
-        scanner = Scanner(layers=layer_nums, backend=backend, security_config=config.security)
+        scanner = Scanner(layers=effective_layers, backend=backend, security_config=config.security)
     except ValueError as exc:
         raise click.UsageError(str(exc)) from exc
 
@@ -1019,6 +1026,18 @@ def _run_trivy_scan(target: Path) -> dict:
         "trivy_version": result.trivy_version,
         "ecosystems_scanned": list(result.ecosystems_scanned),
     }
+
+
+_LAYER3_NOT_CONFIGURED = "Layer 3 (semantic) is not configured; running Layers 1-2."
+
+
+def _warn_layer3_missing(reason: str) -> None:
+    click.echo(
+        f"WARNING: Layer 3 (semantic) is enabled in config but will NOT run: {reason}. "
+        f"Only Layers 1-2 run, so the scan is incomplete. To leave Layer 3 out, set "
+        f"security.scanner_layers: [1, 2].",
+        err=True,
+    )
 
 
 def _layer3_unavailable_reason(config: Config) -> str | None:

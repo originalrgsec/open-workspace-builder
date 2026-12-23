@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pytest
@@ -42,7 +43,7 @@ class TestNewSectionDefaults:
     def test_security_defaults(self) -> None:
         s = SecurityConfig()
         assert s.active_patterns == ("owb-default",)
-        assert s.scanner_layers == (1, 2, 3)
+        assert s.scanner_layers is None  # not set; see selected_layers
 
     def test_trust_defaults(self) -> None:
         t = TrustConfig()
@@ -215,7 +216,7 @@ class TestOverlayPrecedence:
         config = load_config(cli_name="owb")
         assert config.target == "output"
         assert config.models.classify == ""
-        assert config.security.scanner_layers == (1, 2, 3)
+        assert config.security.scanner_layers is None
 
     def test_user_file_overrides_defaults(self, tmp_path: Path) -> None:
         user_dir = tmp_path / ".owb"
@@ -368,5 +369,5 @@ class TestScannerSecurityConfig:
     def test_scanner_default_without_config(self) -> None:
         from open_workspace_builder.security.scanner import Scanner
 
-        scanner = Scanner()
-        assert scanner._layers == (1, 2, 3)
+        assert Scanner()._layers == (1, 2)
+        assert Scanner(backend=MagicMock())._layers == (1, 2, 3)

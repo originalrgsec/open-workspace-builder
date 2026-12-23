@@ -59,9 +59,10 @@ skills:
 security:
   active_patterns:
     - owb-default
-  # Layer 3 needs models.security_scan and the llm extra. If it is listed and cannot
-  # run, the scan is incomplete and exits 1. Use [1, 2] to leave it out.
-  scanner_layers: [1, 2, 3]
+  # Not set: Layers 1 and 2 run, and Layer 3 if models.security_scan names a model.
+  # Layer 3 also needs the llm extra. If it is chosen and cannot run, the scan is
+  # incomplete and exits 1. Use [1, 2] to leave it out.
+  # scanner_layers: [1, 2, 3]
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Trust tier policy configuration

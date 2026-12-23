@@ -152,7 +152,11 @@ class Scanner:
 
         self._security_config = security_config or _SC()
         # Explicit layers arg overrides config default.
-        self._layers = layers if layers is not None else self._security_config.scanner_layers
+        if layers is None:
+            layers = self._security_config.scanner_layers
+        if layers is None:  # Nobody chose: a model is what turns Layer 3 on.
+            layers = (1, 2) if backend is None else (1, 2, 3)
+        self._layers = layers
         self._backend = backend
         self._patterns_path = patterns_path
         self._registry = registry

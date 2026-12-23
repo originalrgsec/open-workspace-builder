@@ -31,9 +31,11 @@ pip install "open-workspace-builder[llm]"
 
 Without the extra, Layers 1 and 2 still provide coverage for the most common attack patterns.
 
-The default configuration selects all three layers. If Layer 3 is selected and cannot run, the scan is incomplete and never ends as clean. To leave it out on purpose, pass `--layers 1,2` or set `security.scanner_layers: [1, 2]`.
+Layer 3 is on if you configured it: `models.security_scan` names a model, or `security.scanner_layers` includes 3. Otherwise Layers 1 and 2 run, and the output says that Layer 3 is not configured. If Layer 3 is configured and cannot run, the scan is incomplete and never ends as clean. To leave it out, pass `--layers 1,2` or set `security.scanner_layers: [1, 2]`.
 
-The MCP tool `owb_security_scan` runs the configured layers too. It asks for confirmation, with a token estimate, before Layer 3 runs.
+`owb migrate` follows the same rule. If Layer 3 is configured and cannot run, it says so before it starts, checks files with Layers 1 and 2, and exits 1. The limits on files and bytes sent to the model apply to it as well.
+
+The MCP tool `owb_security_scan` follows the same rule. It asks for confirmation, with a token estimate, before Layer 3 runs.
 
 ## What a Directory Scan Covers
 

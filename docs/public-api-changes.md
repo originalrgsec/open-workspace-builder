@@ -7,6 +7,18 @@ read this file to absorb breaking changes in their next sprint.
 
 ## v1.20.1 → v1.21.0
 
+### Changed: `SecurityConfig.scanner_layers` defaults to `None`
+
+- **Before:** `(1, 2, 3)`, whether or not a model was configured.
+- **After:** `None` means that the user did not choose. `config.selected_layers(config)`
+  gives the layers to run: the chosen ones, or 1, 2 and 3 if `models.security_scan` or
+  `models.security_scan_cross_file` is set, or 1 and 2. `Scanner()` without layers runs
+  1 and 2, and 3 if it is given a `backend`.
+
+**Consumer impact:** code that reads `scanner_layers` has to call `selected_layers`.
+An existing config without a model behaves as before. One that names a model or lists
+layer 3 has chosen Layer 3.
+
 ### Changed: a configured Layer 3 that cannot run makes the scan incomplete
 
 - **Before:** `owb security scan` printed a warning and could exit 0.
@@ -15,15 +27,17 @@ read this file to absorb breaking changes in their next sprint.
   `ScanReport.semantic_missing` and property `Scanner.semantic_missing` say so.
   `scan_file` returns the same verdicts as before, so check the property.
 
-**Consumer impact:** the default configuration selects layers 1, 2 and 3. A CI job
-without a model now fails. Pass `--layers 1,2`, set `security.scanner_layers: [1, 2]`,
-or construct `Scanner(layers=(1, 2))`.
+### Changed: `owb migrate` runs Layer 3 when it is configured
+
+Before, it selected Layer 3 and never ran it. If Layer 3 is configured but does not
+check every file, `MigrateReport.layer3_not_run` gives the reason and the command
+exits 1.
 
 ### Changed: MCP tool `owb_security_scan`
 
-Without `layers` it runs the configured layers; before, it ran 1 and 2. Layer 3 now
-really runs, after the cost confirmation. If it cannot run, the result is an error with
-`incomplete` true and the reason in `layer3_not_run`.
+Without `layers` it follows the configuration; before, it always ran 1 and 2. Layer 3
+now really runs, after the cost confirmation. If it cannot run, the result is an error
+with `incomplete` true and the reason in `layer3_not_run`.
 
 ### Added: names of files that were not opened
 
