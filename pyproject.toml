@@ -134,6 +134,15 @@ open_workspace_builder = ["py.typed", "security/data/*.yaml", "data/registry/**/
 target-version = "py312"
 line-length = 100
 
+[tool.ruff.lint]
+# The rules ruff enforced by default up to 0.15. Later releases have a much
+# larger default set that also drops E401, E402, E7xx and F40x, so state ours.
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.format]
+# Ruff 0.17 also reformats code inside Markdown. Much of ours is vendored.
+exclude = ["*.md"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
@@ -160,7 +169,7 @@ sbom-tools = [
 # in local time. History: docs/contributing/quarantine-history.md.
 # Keep this in pyproject.toml. A uv.toml next to it makes uv warn that the
 # constraints below are ignored, and moving them into uv.toml disables them.
-exclude-newer = "2026-12-15T12:00:00Z"
+exclude-newer = "2026-12-16T00:00:00Z"
 # Build backend used when uv builds this project.
 build-constraint-dependencies = ["setuptools==84.2.1"]
 default-groups = []
