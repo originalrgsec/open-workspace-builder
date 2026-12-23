@@ -1876,7 +1876,7 @@ wheels = [
 
 [[package]]
 name = "open-workspace-builder"
-version = "1.18.5"
+version = "1.19.0rc1"
 source = { editable = "." }
 default-groups = []
 dependencies = [

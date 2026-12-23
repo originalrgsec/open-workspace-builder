@@ -49,6 +49,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pull request and its input file does not exist. Locking GuardDog would add
   12 packages, one of them GPL-licensed. `owb audit deps --deep` still uses it.
 
+## [1.19.0rc1] - 2026-12-22
+
+### Rehearsal
+
+- Release candidate that checks the release workflow with locked build tools. It
+  carries the entries listed under Unreleased at the time.
+
 ## [1.18.5] - 2026-11-20
 
 ### Security
