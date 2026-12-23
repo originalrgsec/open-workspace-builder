@@ -50,6 +50,8 @@ def _iso(days_ago: int) -> str:
         "(MIT OR GPL-3.0-only)",
         "BSD License",
         "ISC License (ISCL)",
+        "Apache 2.0 License",
+        "Apache License, Version 2.0",
     ],
 )
 def test_license_allowed(gate, expression: str) -> None:
@@ -68,6 +70,10 @@ def test_license_allowed(gate, expression: str) -> None:
         "AGPL-3.0",
         "MIT AND GPL-3.0-only",
         "Proprietary; see misc",
+        "Apache 2.0 License with Commons Clause",
+        "Not Apache 2.0 License",
+        "Apache License, Version 2.0, GPL-3.0-only",
+        "Apache License, Version 2.0 AND GPL-3.0-only",
     ],
 )
 def test_license_rejected(gate, expression: str | None) -> None:
