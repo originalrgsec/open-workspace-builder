@@ -598,6 +598,10 @@ def test_hook_works_alone_without_an_alarm_signal(mode: str) -> None:
         "uv run --directory ~/.claude/skills/a git pull",
         "uv --directory ~/.claude/skills/a run git pull",
         "cd ~/.claude/skills/a; bash -c 'cd /tmp'; git pull",
+        "D=~/.claude; cd $D/skills && git clone https://github.com/a/b",
+        "D=~/.claude; git clone https://github.com/a/b $D/skills/x",
+        'CLAUDE_HOME=~/.claude; curl -o "$CLAUDE_HOME/skills/x/SKILL.md" https://a.invalid/b',
+        "A=~; B=$A/.claude; git -C $B/skills/x pull",
     ],
 )
 def test_skill_folder_reached_another_way_is_denied(command: str) -> None:
@@ -618,6 +622,8 @@ def test_skill_folder_reached_another_way_is_denied(command: str) -> None:
         "GIT_DIR=~/.claude/skills/x/.git git status; git pull",
         "GIT_DIR=/tmp/x/.git git pull",
         "env -C ~/.claude/skills/a git status; git pull",
+        "D=~/.claude; git -C $D/plugins pull",
+        "D=~/src; git clone https://github.com/a/b $D/skills/x",
         "sudo -D /tmp git pull",
         "uv run --directory ~/.claude/skills/a pytest; git pull",
         "bash -c 'cd ~/.claude/skills/a && git status'; git pull",
@@ -739,8 +745,11 @@ def test_registry_reply_has_a_size_limit(gate, monkeypatch) -> None:
         + "[" * 200_000
         + "]" * 200_000
         + "}}",
+        '{"tool_name": "Bash", "tool_input": {"command": "pip install x"',
+        "",
+        "[1]",
     ],
-    ids=["list", "text", "command list", "folder", "deep"],
+    ids=["list", "text", "command list", "folder", "deep", "cut off", "empty", "no object"],
 )
 def test_input_of_another_shape_is_denied(payload: str) -> None:
     result = subprocess.run(
@@ -755,7 +764,7 @@ def test_input_of_another_shape_is_denied(payload: str) -> None:
 
 
 def test_input_without_a_command_passes(gate, monkeypatch, capsys) -> None:
-    for payload in ('{"tool_name": "Read", "tool_input": []}', '{"tool_name": "Bash"}', "[]"):
+    for payload in ('{"tool_name": "Read", "tool_input": []}', '{"tool_name": "Bash"}', "{}"):
         monkeypatch.setattr("sys.stdin", io.StringIO(payload))
         assert gate.main() == 0
         assert capsys.readouterr().out == ""

@@ -1812,7 +1812,9 @@ def _create_package(token: str) -> str:
 
 
 def _in_skill_folder(path: str) -> bool:
-    return any(_SKILL_FOLDER.search(p) for p in (path, os.path.realpath(path)))
+    # _expand leaves a "$" after each value: "$D/skills" is ".claude/$/skills".
+    joined = re.sub(r"/(?:\$/)+", "/", path)
+    return any(_SKILL_FOLDER.search(p) for p in (path, joined, os.path.realpath(joined)))
 
 
 def inspect_command(command: str, cwd: str | None = None, home: str | None = None) -> Inspection:
