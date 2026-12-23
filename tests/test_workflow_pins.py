@@ -45,16 +45,16 @@ def test_uv_cache_is_off(path: Path) -> None:
 
 
 def test_dry_run_uses_the_artifact_actions_of_the_release() -> None:
-    def used(path: str, job: str | None = None) -> set[str]:
+    def used(path: str, *names: str) -> set[str]:
         found = jobs(ROOT / ".github/workflows" / path)
         return {
             step["uses"]
             for name, body in found.items()
-            if job in (None, name)
+            if not names or name in names
             for step in body["steps"]
             if re.match(r"actions/(?:up|down)load-artifact@", step.get("uses", ""))
         }
 
     release = used("release.yml")
     assert len(release) == 2
-    assert used("ci.yml", "release-dry-run") == release
+    assert used("ci.yml", "release-dry-run", "artifact-round-trip") == release
