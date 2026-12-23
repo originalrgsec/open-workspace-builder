@@ -115,6 +115,12 @@ _COMMAND_START = re.compile(
 )
 
 
+# Only for these is the end of a long command worth a warning. A long table
+# that mentions "sh" is not a command.
+_FETCHES = re.compile(r"(?i)\b(?:curl|wget|iwr|irm|invoke-\w+|downloadstring|base64|xxd)\b")
+_LEADING_PIPE = re.compile(r"\|(?![|:-])")
+
+
 def _join_continued(lines: list[str], index: int) -> tuple[str, bool]:
     """Join a command split over several lines, as the shell would run it.
 
@@ -130,17 +136,16 @@ def _join_continued(lines: list[str], index: int) -> tuple[str, bool]:
         elif stripped.endswith(("|", "|&")):
             if addition.startswith("#"):
                 continue
-        elif not addition.startswith(("| ", "|&")):
+        elif not _LEADING_PIPE.match(addition):
             return text, False
         text = f"{stripped} {addition}"
         if len(text) > MAX_LINE_CHARS:
-            return text[:MAX_LINE_CHARS], True
+            return text[:MAX_LINE_CHARS], bool(_FETCHES.search(text))
     rest = index + 1 + _MAX_JOINED_LINES
-    if rest >= len(lines):
+    if rest >= len(lines) or not _FETCHES.search(text):
         return text, False
-    return text, text.rstrip().endswith(("\\", "|", "|&")) or lines[rest].strip().startswith(
-        ("| ", "|&")
-    )
+    goes_on = text.rstrip().endswith(("\\", "|", "|&"))
+    return text, goes_on or bool(_LEADING_PIPE.match(lines[rest].strip()))
 
 
 def _unreadable(exc: OSError) -> ScanFlag:

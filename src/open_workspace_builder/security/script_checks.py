@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_left
 from pathlib import Path
 
 from open_workspace_builder.security.scanner import ScanFlag
@@ -17,27 +18,30 @@ from open_workspace_builder.security.scanner import ScanFlag
 CATEGORY = "script_behavior"
 
 _DECODE = (
-    r"(?:\batob\(|\bBuffer\.from\([^;\n]{0,200}['\"](?:base64|hex)|b64decode\(|"
+    r"(?:\batob\(|\bBuffer\.from\((?:(?!Buffer\.from\()[^;\n])*['\"](?:base64|hex)|b64decode\(|"
     r"\bbytes\.fromhex\(|unhexlify\(|FromBase64String\(|Base64\.decode64\(|"
     r"\bbase64\s+(?:-d|-D|--decode)\b)"
 )
 _DECODES = re.compile(_DECODE)
 _ASSIGNMENT = re.compile(
-    r"(?:^|[\s;({,$])([A-Za-z_]\w{0,60})\s{0,4}(?::\s?\w{1,30}\s?)?=(?![=>])([^;\n]{1,1000})",
+    r"(?:^|[\s;({,$])([A-Za-z_]\w{0,60})\s{0,4}(?::\s?\w{1,30}\s?)?=(?![=>])([^;\n]+)",
     re.MULTILINE,
 )
 _COPIED_FROM = re.compile(r"\s{0,4}(?:(?:await|String|str|bytes)\b[\s(]{0,4})?([A-Za-z_]\w{0,60})")
 _NAME = re.compile(r"[A-Za-z_]\w*")
 _EXECUTE = re.compile(
-    r"(?:(?<![\w.])|(?<=\)\.)|(?<=rocess\.)|(?<=\bcp\.)|(?<=\bos\.)|(?<=\bvm\.))"
+    r"(?:(?<![\w.])|(?<=\)\.)|(?<=rocess\.)|(?<=\bcp\.)|(?<=\bos\.)|(?<=\bvm\.)|(?<=\s\.))"
     r"(?:(?:eval|exec|system|iex|Invoke-Expression)\b[\s(]|"
     r"(?:execSync|execFile|execFileSync|spawn|spawnSync|Function|popen|Popen|run|call|"
-    r"check_call|check_output|runInThisContext|runInNewContext)\s{0,4}\()([^\n]{0,400})"
+    r"check_call|check_output|runInThisContext|runInNewContext)\s{0,4}\()"
 )
 _BRACKET_OR_NEWLINE = re.compile(r"[()\[\]{}\n]")
 _OPENING = {")": "(", "]": "[", "}": "{"}
 _UNFINISHED_LINE = re.compile(r"(\\|=[ \t]{0,20})\r?\n")
-_MAX_CALL_CHARS = 1000
+_MAX_CALL_CHARS = 16_000
+# Data handed to a program is not a command, unless the program is an interpreter.
+_AS_DATA = re.compile(r"\b(?:input|env)\s*[=:][^,]*$")
+_INTERPRETER = re.compile(r"\b(?:ba|z|da)?sh\b|\b(?:python|node|ruby|perl|php|pwsh|powershell)")
 _CHILD_PROCESS = re.compile(
     r"\bchild_process\b|\bsubprocess\.(?:run|call|Popen|check_\w{1,10})\b|"
     r"\bos\.(?:system|popen)\(|\bBun\.spawn|\bDeno\.Command\b|\bStart-Process\b"
@@ -79,13 +83,14 @@ def _line(content: str, offset: int) -> int:
     return content.count("\n", 0, offset) + 1
 
 
-def _join_calls(content: str) -> str:
+def _join_calls(content: str) -> tuple[str, dict[int, int]]:
     """Put a call or value split over lines on one line, keeping every position.
 
     A newline becomes a space where the closest open bracket is "(" or "[", so
     statements inside a block stay apart. An unclosed bracket has effect for
-    a limited distance only.
+    a limited distance only. Also returns where each bracket is closed.
     """
+    closes: dict[int, int] = {}
     joined = list(content)
     open_brackets: list[tuple[str, int]] = []
     counts = {"(": 0, "[": 0, "{": 0}
@@ -102,21 +107,13 @@ def _join_calls(content: str) -> str:
         elif counts[_OPENING[char]]:
             closed = ""
             while closed != _OPENING[char]:
-                closed = open_brackets.pop()[0]
+                closed, opened = open_brackets.pop()
                 counts[closed] -= 1
-    return _UNFINISHED_LINE.sub(
+            closes[opened] = position
+    text = _UNFINISHED_LINE.sub(
         lambda m: m.group(1).replace("\\", " ").ljust(len(m.group())), "".join(joined)
     )
-
-
-def _call_argument(text: str) -> str:
-    """The part of *text* before the call that it starts inside of is closed."""
-    depth = 1
-    for position, char in enumerate(text):
-        depth += (char == "(") - (char == ")")
-        if depth == 0:
-            return text[:position]
-    return text
+    return text, closes
 
 
 def _decoded_names(content: str) -> set[str]:
@@ -131,29 +128,49 @@ def _decoded_names(content: str) -> set[str]:
     return names
 
 
+def _executes_decoded(content: str) -> ScanFlag | None:
+    """Find a call that executes a decoded value, given directly or by name."""
+    joined, closes = _join_calls(content)
+    hits = [(m.start(), "") for m in _DECODES.finditer(joined)]
+    if not hits:
+        return None
+    decoded = _decoded_names(joined)
+    if decoded:
+        # A name in front of "=" is being given a value, not used.
+        hits += [
+            (m.start(), m.group())
+            for m in _NAME.finditer(joined)
+            if m.group() in decoded and joined[m.end() : m.end() + 4].lstrip()[:1] != "="
+        ]
+        hits.sort()
+    line_ends = [m.start() for m in re.finditer("\n", joined)]
+    data: ScanFlag | None = None
+    for match in _EXECUTE.finditer(joined):
+        start = match.end()
+        line = bisect_left(line_ends, start)
+        end = line_ends[line] if line < len(line_ends) else len(joined)
+        end = min(end, closes.get(start - 1, end))
+        if joined.startswith("=", start):
+            continue
+        first = bisect_left(hits, (start, ""))
+        for position, name in hits[first : first + 50]:
+            if position >= end:
+                break
+            evidence = f"executes decoded value {name!r}" if name else "executes a decoded value"
+            before = joined[max(start, position - 2000) : position]
+            number = _line(content, match.start())
+            if not _AS_DATA.search(before) or _INTERPRETER.search(before):
+                text = "Script decodes a hidden value and executes it"
+                return _flag("critical", number, evidence, text)
+            if data is None:
+                text = "Script passes a decoded value to another program"
+                data = _flag("warning", number, evidence.replace("executes", "passes on"), text)
+    return data
+
+
 def _check_script(content: str) -> list[ScanFlag]:
-    flags: list[ScanFlag] = []
-    joined = _join_calls(content)
-    if _DECODES.search(joined):
-        decoded = _decoded_names(joined)
-        for match in _EXECUTE.finditer(joined):
-            argument = match.group(1)
-            used = decoded & set(_NAME.findall(argument))
-            if used:
-                evidence = f"executes decoded value {sorted(used)[0]!r}"
-            elif not argument.startswith("=") and _DECODES.search(_call_argument(argument)):
-                evidence = "decodes a value inside the call that executes it"
-            else:
-                continue
-            flags.append(
-                _flag(
-                    "critical",
-                    _line(content, match.start()),
-                    evidence,
-                    "Script decodes a hidden value and executes it",
-                )
-            )
-            break
+    executed = _executes_decoded(content)
+    flags = [executed] if executed else []
     child, network = _CHILD_PROCESS.search(content), _NETWORK.search(content)
     if child and network:
         flags.append(
