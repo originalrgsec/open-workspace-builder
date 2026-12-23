@@ -37,7 +37,7 @@ The script checks six categories:
 
 1. **Wiki link resolution** — Every `[[...]]` link in every `.md` file (excluding templates) resolves to a real file, and every `#header` in a link exists in that file. Links to story files that do not exist yet are shown as information, because those files are created at implementation time.
 2. **Index-to-disk consistency** — Every project folder on disk is linked from its tier's `_index.md`, and every project linked in an index has a corresponding folder.
-3. **Bootstrap manifest consistency** — Every tier heading under Project Manifest in `_bootstrap.md` has a `projects/<Tier>/_index.md`. A missing one is a warning.
+3. **Bootstrap manifest consistency** — Every tier heading under Project Manifest in `_bootstrap.md` has a `projects/<Tier>/_index.md`, and every project in the first column of its tables appears in a tier's `_index.md`. A missing one is a warning. A manifest without tier headings makes the audit incomplete.
 4. **Stale inbox references** — Wiki links (`[[research/inbox/...]]`) in project files that should have been updated to `research/processed/` or `research/archive/`. Prose mentions of the inbox in workflow docs and session logs are excluded.
 5. **Frontmatter validation** — All `status.md` files have a `last-updated` or `updated` field. All processed research notes have a `projects:` field.
 6. **Required structural files** — Critical vault files exist (`_bootstrap.md`, `_index.md`, all area indexes). Every project folder has both `_index.md` and `status.md`; a project whose `_index.md` says `status: parked` needs no `status.md`.

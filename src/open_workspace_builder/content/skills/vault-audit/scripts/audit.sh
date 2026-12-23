@@ -91,11 +91,12 @@ section() {
   echo "=== $1 ==="
 }
 
-# list_files OUTPUT FIND-ARGS... writes NUL-separated paths to OUTPUT.
+# list_files OUTPUT FIND-ARGS... writes NUL-separated paths to OUTPUT. -L follows
+# symbolic links, as [[ -d ]] does; without it a linked folder is skipped.
 list_files() {
   local output="$1"
   shift
-  find "$@" -print0 > "$output" || not_run "Could not list every file under $1"
+  find -L "$@" -print0 > "$output" || not_run "Could not list every file under $1"
 }
 
 # matches FILE GREP-ARGS... returns 0 on a match and 1 on none. A file that
@@ -129,10 +130,23 @@ has_field() {
 }
 
 # Prints a file without HTML comments, fenced code blocks and inline code,
-# where [[...]] is an example or a shell test and not a link.
+# where [[...]] is an example or a shell test and not a link. Writes the kind of
+# block still open at the end of the file, if any, to $WORK/unclosed.
 prose() {
-  awk '
-    /^[[:space:]]*```/ && !comment { fence = !fence; next }
+  : > "$WORK/unclosed" && UNCLOSED="$WORK/unclosed" awk '
+    # A fence closes with at least as many of the same character, alone.
+    !comment && /^[[:space:]]*(```|~~~)/ {
+      line = $0
+      gsub(/[[:space:]]/, "", line)
+      char = substr(line, 1, 1)
+      for (size = 0; substr(line, size + 1, 1) == char; size++) { }
+      rest = substr(line, size + 1)
+      if (!fence && !(char == "`" && index(rest, "`"))) {
+        fence = size; mark = char
+        next
+      }
+      if (fence && char == mark && size >= fence && rest == "") { fence = 0; next }
+    }
     fence { next }
     {
       line = $0
@@ -153,6 +167,10 @@ prose() {
         }
       }
       print out
+    }
+    END {
+      if (fence) print "code block" > ENVIRON["UNCLOSED"]
+      if (comment) print "HTML comment" > ENVIRON["UNCLOSED"]
     }
   ' "$1" 2>/dev/null
 }
@@ -185,6 +203,40 @@ header_exists() {
   return $status
 }
 
+# listed NAME[<tab>FOLDER] returns 0, 1 or 2 like `matches`. "Home Ops", "HOME-OPS"
+# and "Home Ops (v2)" all match home-ops, but "app" does not match app-archived.
+listed() {
+  PROJECT="$1" awk '
+    function words(text) {
+      text = tolower(text)
+      gsub(/[^a-z0-9]+/, "-", text); gsub(/^-|-$/, "", text)
+      return text
+    }
+    # Every name on a line: link folder, link text, table cell, bold or list item.
+    function known(line,   part, count, i) {
+      count = split(line, part, /[][|*\/#(),:;]|\\|\.md| [-] | — | – /)
+      for (i = 1; i <= count; i++) if (words(part[i]) != "") names[words(part[i])] = 1
+    }
+    { known($0) }
+    END {
+      count = split(ENVIRON["PROJECT"], wanted, "\t")
+      for (i = 1; i <= count; i++) {
+        bare = wanted[i]; sub(/[[:space:]]*\(.*/, "", bare)
+        # A name with no Latin letters or digits cannot be compared.
+        if (words(wanted[i]) == "") exit 0
+        if (words(wanted[i]) in names || (words(bare) in names)) exit 0
+      }
+      exit 1
+    }
+  ' "$WORK/known" 2>/dev/null
+  local status=$?
+  if [[ $status -gt 1 ]]; then
+    not_run "Could not search the project indexes"
+    return 2
+  fi
+  return $status
+}
+
 list_files "$WORK/markdown" "$VAULT_PATH" -name "*.md" -not -path "*/.smart-env/*" \
   -not -path "*/_templates/*" -not -path "*/_archived/*"
 # A check that examines nothing is a failure, not a clean result.
@@ -194,10 +246,37 @@ if [[ ! -s "$WORK/markdown" ]]; then
 fi
 
 # Every path in the vault and, on the same line of a second file, its name.
-if ! find "$VAULT_PATH" ! -name $'*\n*' > "$WORK/paths" ||
-   ! sed 's|.*/||' "$WORK/paths" > "$WORK/names"; then
+find -L "$VAULT_PATH" ! -name $'*\n*' > "$WORK/paths" ||
   not_run "Could not list every file under $VAULT_PATH"
-fi
+sed 's|.*/||' "$WORK/paths" > "$WORK/names" || not_run "Could not list the file names"
+
+# BSD find leaves out a folder that contains itself without an error. The path
+# below a link is a loop if the folder is also one of its own parents.
+list_files "$WORK/folders" "$VAULT_PATH" -type d -not -path "*/.git/*" \
+  -not -path "*/.smart-env/*" -not -path "*/_templates/*" -not -path "*/_archived/*"
+link=""
+while IFS= read -r -d '' folder; do
+  if [[ -L "$folder" && "$folder" != "$VAULT_PATH" ]]; then
+    link="$folder"
+  elif [[ -z "$link" || "$folder" != "$link"/* ]]; then
+    continue
+  fi
+  parent="$folder"
+  while [[ "$parent" != "$VAULT_PATH" ]]; do
+    parent="${parent%/*}"
+    if [[ "$folder" -ef "$parent" ]]; then
+      not_run "Symbolic link loop at ${folder#"$VAULT_PATH"/}"
+      break
+    fi
+  done
+done < "$WORK/folders"
+
+# With -L, only a link whose target is missing still has type l.
+list_files "$WORK/dead" "$VAULT_PATH" -type l -not -path "*/.git/*" \
+  -not -path "*/.smart-env/*" -not -path "*/_templates/*" -not -path "*/_archived/*"
+while IFS= read -r -d '' folder; do
+  not_run "Symbolic link to nothing: ${folder#"$VAULT_PATH"/}"
+done < "$WORK/dead"
 
 # --- Check 1: Wiki Link Resolution ---
 section "Wiki Link Resolution"
@@ -219,6 +298,9 @@ while IFS= read -r -d '' mdfile <&3; do
   ' "$WORK/prose" > "$WORK/links"; then
     not_run "Could not read $rel_file"
     continue
+  fi
+  if [[ -s "$WORK/unclosed" ]]; then
+    warn "Unclosed $(cat "$WORK/unclosed") in $rel_file: links after it were not checked"
   fi
 
   while read -r raw_target <&4; do
@@ -349,7 +431,7 @@ echo "  Index-to-disk check complete."
 
 # --- Check 3: Bootstrap Manifest Consistency ---
 section "Bootstrap Manifest Consistency"
-echo "Checking each tier heading in the _bootstrap.md Project Manifest has a projects/<Tier>/_index.md..."
+echo "Checking that the tiers and projects in _bootstrap.md exist in the project indexes..."
 
 BOOTSTRAP=""
 for candidate in "$VAULT_PATH/_bootstrap.md" "$NESTED_ROOT/_bootstrap.md"; do
@@ -361,21 +443,71 @@ done
 
 if [[ -z "$BOOTSTRAP" ]]; then
   issue "_bootstrap.md is missing (checked vault root and Claude Context/Obsidian/)"
-elif ! awk '
-    /^## / { manifest = /^## Project Manifest/; next }
-    manifest && /^### / { sub(/^### +/, ""); sub(/[[:space:]]+$/, ""); print }
-  ' "$BOOTSTRAP" > "$WORK/tiers" 2>/dev/null; then
+elif ! prose "$BOOTSTRAP" > "$WORK/bootstrap" || ! awk '
+    # Prints "tier NAME" for each ### heading and "project NAME" for the first
+    # cell of each table row below it. Later cells hold prose, often in bold.
+    /^## / { manifest = /^## Project Manifest/; tier = 0; next }
+    !manifest { next }
+    /^### / {
+      sub(/^### +/, ""); sub(/[[:space:]]+$/, "")
+      if ($0 != "") { print "tier " $0; tier = 1 }
+      next
+    }
+    !/^[[:space:]]*[|]/ { rows = 0; next }
+    /^[[:space:]]*[|][[:space:]]*:?-+:?[[:space:]]*([|]|$)/ { rows = 1; next }
+    tier && rows {
+      gsub(/\\[|]/, "\001")
+      sub(/^[[:space:]]*[|]/, ""); sub(/[|].*/, "")
+      if (match($0, /[*][*][^*]+[*][*]/)) $0 = substr($0, RSTART + 2, RLENGTH - 4)
+      links = 0
+      while (match($0, /\[\[[^]]+/)) {
+        link = substr($0, RSTART + 2, RLENGTH - 2)
+        $0 = substr($0, RSTART + RLENGTH)
+        links++
+        # projects/<Tier>/<project>/status names <project>, whatever its text.
+        path = link; sub(/[#\001].*/, "", path)
+        if (split(path, part, "/") > 2 && part[1] == "projects") path = part[3]
+        else sub(/\/.*/, "", path)
+        sub(/\.md$/, "", path)
+        text = link
+        if (!sub(/.*\001/, "", text)) text = path
+        print "project " text "\t" path
+      }
+      if (links) next
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+      if ($0 != "") print "project " $0
+    }
+  ' "$WORK/bootstrap" > "$WORK/manifest"; then
   not_run "Could not read _bootstrap.md"
+elif ! grep -q '^tier ' "$WORK/manifest"; then
+  not_run "_bootstrap.md names no tier (### heading) under ## Project Manifest"
 else
-  while IFS= read -r tier; do
-    [[ -z "$tier" ]] && continue
-    # "### Work (client projects)" may name the folder Work.
-    bare=$(printf '%s\n' "$tier" | sed 's/[[:space:]]*(.*//')
-    if [[ ! -f "$PROJECTS_DIR/$tier/_index.md" &&
-          ( -z "$bare" || ! -f "$PROJECTS_DIR/$bare/_index.md" ) ]]; then
-      warn "Tier '$tier' in _bootstrap.md but projects/$tier/_index.md is missing"
+  # projects/_index.md lists only tiers, so compare with every tier index and
+  # folder name.
+  : > "$WORK/known"
+  for index in "$PROJECTS_DIR"/_index.md "$PROJECTS_DIR"/*/_index.md; do
+    [[ ! -f "$index" ]] && continue
+    prose "$index" >> "$WORK/known" || not_run "Could not read ${index#"$VAULT_PATH"/}"
+  done
+  for project_dir in "$PROJECTS_DIR"/*/*/; do
+    [[ -d "$project_dir" ]] && basename "$project_dir" >> "$WORK/known"
+  done
+  while read -r kind name <&3; do
+    if [[ "$kind" == tier ]]; then
+      # "### Work (client projects)" may name the folder Work.
+      bare=$(printf '%s\n' "$name" | sed 's/[[:space:]]*(.*//')
+      if [[ ! -f "$PROJECTS_DIR/$name/_index.md" &&
+            ( -z "$bare" || ! -f "$PROJECTS_DIR/$bare/_index.md" ) ]]; then
+        warn "Tier '$name' in _bootstrap.md but projects/$name/_index.md is missing"
+      fi
+      continue
     fi
-  done < "$WORK/tiers"
+    label="${name%%$'\t'*}"
+    listed "$name"
+    if [[ $? -eq 1 ]]; then
+      warn "Project '$label' in _bootstrap.md but not in any project index"
+    fi
+  done 3< "$WORK/manifest"
   echo "  Bootstrap consistency check complete."
 fi
 

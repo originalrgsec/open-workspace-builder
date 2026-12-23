@@ -28,10 +28,12 @@ def vault(tmp_path: Path) -> Path:
     vault_root.mkdir()
 
     # Required structural files
-    (vault_root / "_bootstrap.md").write_text("# Bootstrap\n| **Foo** | phase | action |\n")
+    (vault_root / "_bootstrap.md").write_text("# Bootstrap\n## Project Manifest\n### Work\n")
     (vault_root / "_index.md").write_text("# Vault Index\n")
     (vault_root / "projects").mkdir()
     (vault_root / "projects" / "_index.md").write_text("# Projects\nFoo\n")
+    (vault_root / "projects" / "Work").mkdir()
+    (vault_root / "projects" / "Work" / "_index.md").write_text("# Work\n")
     (vault_root / "decisions").mkdir()
     (vault_root / "decisions" / "_index.md").write_text("# Decisions\n")
     (vault_root / "research").mkdir()
@@ -296,6 +298,21 @@ class TestAuditThatCannotRun:
         assert result.returncode == 2, result.stdout
         assert "RESULT: INCOMPLETE" in result.stdout
 
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root can read anything")
+    def test_unreadable_folder_is_the_only_error(self, vault: Path) -> None:
+        """The rest of the vault is still checked, by name as well."""
+        (vault / "code/deep").mkdir()
+        (vault / "code/deep/target.md").write_text("x\n")
+        (vault / "note.md").write_text("[[target]] [[no-such-note]]\n")
+        (vault / "private").mkdir(mode=0)
+        try:
+            result = _run_audit(vault)
+        finally:
+            (vault / "private").chmod(0o700)
+        assert result.returncode == 2
+        assert "Could not search" not in result.stdout
+        assert "Issues:   1\n" in result.stdout
+
     @pytest.mark.parametrize("tool", ["awk", "find", "grep", "sed", "sort"])
     def test_failing_tool(self, vault: Path, tmp_path: Path, tool: str) -> None:
         _add_project(vault, "Work", "app", "- [[projects/Work/app/_index]] [[elsewhere]]")
@@ -319,3 +336,132 @@ class TestAuditThatCannotRun:
             if not line.lstrip().startswith("#")
         ]
         assert not any("grep -P" in line or "grep -oP" in line for line in code)
+
+
+class TestSymlinks:
+    """`[[ -d ]]` follows a link and plain `find` does not, so these were skipped."""
+
+    @staticmethod
+    def _move_out(vault: Path, name: str) -> Path:
+        outside = vault.parent / "outside"
+        (vault / name).rename(outside)
+        (vault / name).symlink_to(outside)
+        return outside
+
+    @pytest.mark.parametrize("name", ["projects", "projects/Work"])
+    def test_symlinked_projects_are_checked(self, vault: Path, name: str) -> None:
+        project = _add_project(vault, "Work", "app", "- [[projects/Work/app/_index]]")
+        (project / "status.md").write_text("no date\n[[no-such-note]]\n")
+        (project / "sub").mkdir()
+        (project / "index.md").write_text("x\n")
+        self._move_out(vault, name)
+        result = _run_audit(vault)
+        assert result.returncode == 1, result.stdout
+        assert "Broken link in projects/Work/app/status.md" in result.stdout
+        assert "Missing last-updated in projects/Work/app/status.md" in result.stdout
+        assert "projects/Work/app/index.md' should be renamed" in result.stdout
+
+    def test_symlinked_project_needs_status(self, vault: Path) -> None:
+        project = _add_project(vault, "Work", "app", "- [[projects/Work/app/_index]]")
+        (project / "status.md").unlink()
+        self._move_out(vault, "projects/Work/app")
+        result = _run_audit(vault)
+        assert result.returncode == 1
+        assert "Missing status.md in projects/Work/app" in result.stdout
+
+    def test_symlinked_research_is_checked(self, vault: Path) -> None:
+        (vault / "research/processed").mkdir()
+        (vault / "research/processed/n.md").write_text("no field\n")
+        self._move_out(vault, "research/processed")
+        result = _run_audit(vault)
+        assert result.returncode == 1
+        assert "Missing projects: field in research/processed/n.md" in result.stdout
+
+    def test_symlinked_vault_and_clean_folder_pass(self, vault: Path, tmp_path: Path) -> None:
+        self._move_out(vault, "code")
+        (tmp_path / "link").symlink_to(vault)
+        result = _run_audit(tmp_path / "link")
+        assert result.returncode == 0, result.stdout
+
+    @pytest.mark.parametrize("target", ["..", ".", "self", "../research", "../.."])
+    def test_loop_or_dead_link_is_incomplete(self, vault: Path, target: str) -> None:
+        (vault / "code/self").symlink_to(target)
+        if target == "../research":  # a loop through two links
+            (vault / "research/back").symlink_to("../code")
+        result = _run_audit(vault)
+        assert result.returncode == 2, result.stdout
+        assert "code/self" in result.stdout
+
+
+class TestBootstrapProjects:
+    """Issue #18: projects in _bootstrap.md are compared with the project indexes."""
+
+    @staticmethod
+    def _bootstrap(vault: Path, *rows: str, after: str = "") -> subprocess.CompletedProcess[str]:
+        table = ["| Project | Phase | Next Action |", "|---|---|---|", *rows]
+        (vault / "_bootstrap.md").write_text(
+            "\n".join(["# B", "## Project Manifest", "### Work", "", *table, "", after, ""])
+        )
+        return _run_audit(vault)
+
+    @pytest.mark.parametrize("text", ["x\n", "## Project Manifest\n", "### Work\n", ""])
+    def test_no_tiers_is_incomplete(self, vault: Path, text: str) -> None:
+        (vault / "_bootstrap.md").write_text(text)
+        result = _run_audit(vault)
+        assert result.returncode == 2, result.stdout
+        assert "_bootstrap.md names no tier" in result.stdout
+        assert "Bootstrap consistency check complete" not in result.stdout
+
+    def test_missing_project_warns_once_each(self, vault: Path) -> None:
+        line = "- [[projects/Work/app-archived/_index|Old]] [[projects/Work/app-archived/status]]"
+        _add_project(vault, "Work", "app-archived", line)
+        result = self._bootstrap(
+            vault,
+            "| **App** | Build | x |",
+            "| Plain | Build | x |",
+            "| [[projects/Work/linked/_index\\|Linked One]], [[projects/Work/two/status]] | x | x |",
+        )
+        for name in ("App", "Plain", "Linked One", "two"):
+            assert f"Project '{name}' in _bootstrap.md" in result.stdout
+        assert "Warnings: 4\n" in result.stdout
+
+    @pytest.mark.parametrize(
+        "row",
+        [
+            "| **Home Ops** | Build | x |",
+            "| **HOME-OPS** (paused) | Build | x |",
+            "| **Home Ops (v2)** | Build | x |",
+            "| [[projects/Work/home-ops/_index\\|Home]] | Build | x |",
+            "| **Home Ops** | Build | **shipped v0.8** and **COR-S057** |",
+            "| **Display Name** | Build | x |",
+        ],
+    )
+    def test_listed_project_does_not_warn(self, vault: Path, row: str) -> None:
+        """Bold prose in later columns and names that differ only in form are fine."""
+        _add_project(
+            vault, "Work", "home-ops", "| [[projects/Work/home-ops/_index\\|Display Name]] |"
+        )
+        result = self._bootstrap(vault, row, after="## Other\n| A | B |\n|---|---|\n| **No** | x |")
+        assert result.returncode == 0, result.stdout
+        assert "Warnings: 0\n" in result.stdout
+
+
+class TestUnclosedBlocks:
+    @pytest.mark.parametrize(
+        ("text", "kind"),
+        [("<!-- x", "HTML comment"), ("```sh", "code block"), ("~~~", "code block")],
+    )
+    def test_unclosed_block_warns(self, vault: Path, text: str, kind: str) -> None:
+        (vault / "note.md").write_text(f"{text}\n[[no-such-note]]\n")
+        result = _run_audit(vault)
+        assert f"Unclosed {kind} in note.md" in result.stdout
+        assert "Warnings: 1\n" in result.stdout
+
+    @pytest.mark.parametrize(
+        "text", ["````\n```\n[[x]]\n````", "```inline``` text", "```\n<!--\n```", "<!--\n```\n-->"]
+    )
+    def test_closed_block_does_not_hide_links(self, vault: Path, text: str) -> None:
+        (vault / "note.md").write_text(f"{text}\n[[no-such-note]]\n")
+        result = _run_audit(vault)
+        assert "Warnings: 0\n" in result.stdout
+        assert "Issues:   1\n" in result.stdout
