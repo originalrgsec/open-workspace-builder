@@ -11,6 +11,9 @@ Usage:
     python health_check.py --repo expressjs/express --ecosystem npm
     python health_check.py --repo serde-rs/serde --ecosystem crates
     python health_check.py --repo some-org/some-repo  # auto-detect ecosystem
+
+Exit code: 0 = rated, 1 = bad arguments or repository not found, 2 = at least one
+lookup failed (network, rate limit), so the rating would rest on missing data.
 """
 
 import argparse
@@ -58,6 +61,11 @@ THRESHOLDS = {
 # ---------------------------------------------------------------------------
 
 
+# Lookups that failed for a reason other than "not found". A missing answer must
+# not be rated as if it were an answer.
+failed_lookups = []
+
+
 def _get(url, token=None, accept="application/vnd.github+json"):
     headers = {"Accept": accept, "User-Agent": "oss-health-check/1.0"}
     if token:
@@ -69,16 +77,21 @@ def _get(url, token=None, accept="application/vnd.github+json"):
     except HTTPError as e:
         if e.code == 404:
             return None, {}
-        if e.code == 403:
-            return {"error": "rate_limited"}, {}
-        raise
-    except (URLError, TimeoutError):
+        failed_lookups.append(f"{url}: HTTP {e.code}")
+        return {"error": f"http_{e.code}"}, {}
+    except (URLError, TimeoutError, json.JSONDecodeError) as e:
+        failed_lookups.append(f"{url}: {e}")
         return {"error": "network_error"}, {}
 
 
 def _get_json(url, token=None):
     data, _ = _get(url, token)
     return data
+
+
+def _get_list(url, token=None):
+    data = _get_json(url, token)
+    return data if isinstance(data, list) else []
 
 
 # ---------------------------------------------------------------------------
@@ -93,17 +106,17 @@ def get_repo_info(owner, repo, token=None):
 
 def get_recent_commits(owner, repo, token=None, per_page=100):
     url = f"https://api.github.com/repos/{quote(owner)}/{quote(repo)}/commits?per_page={per_page}"
-    return _get_json(url, token) or []
+    return _get_list(url, token)
 
 
 def get_releases(owner, repo, token=None, per_page=10):
     url = f"https://api.github.com/repos/{quote(owner)}/{quote(repo)}/releases?per_page={per_page}"
-    return _get_json(url, token) or []
+    return _get_list(url, token)
 
 
 def get_contributors(owner, repo, token=None, per_page=30):
     url = f"https://api.github.com/repos/{quote(owner)}/{quote(repo)}/contributors?per_page={per_page}"
-    return _get_json(url, token) or []
+    return _get_list(url, token)
 
 
 def get_open_issues_sample(owner, repo, token=None, per_page=30):
@@ -112,7 +125,7 @@ def get_open_issues_sample(owner, repo, token=None, per_page=30):
         f"https://api.github.com/repos/{quote(owner)}/{quote(repo)}/issues"
         f"?state=all&per_page={per_page}&sort=created&direction=desc"
     )
-    items = _get_json(url, token) or []
+    items = _get_list(url, token)
     # Filter out pull requests (issues API includes PRs)
     return [i for i in items if "pull_request" not in i]
 
@@ -122,7 +135,7 @@ def get_open_prs(owner, repo, token=None, per_page=30):
         f"https://api.github.com/repos/{quote(owner)}/{quote(repo)}/pulls"
         f"?state=open&per_page={per_page}&sort=created&direction=desc"
     )
-    return _get_json(url, token) or []
+    return _get_list(url, token)
 
 
 def check_file_exists(owner, repo, path, token=None):
@@ -200,7 +213,9 @@ def get_crates_stats(package_name):
     try:
         with urlopen(req, timeout=15) as resp:
             data = json.loads(resp.read().decode())
-    except (HTTPError, URLError, TimeoutError):
+    except (URLError, TimeoutError, json.JSONDecodeError) as e:
+        if getattr(e, "code", None) != 404:
+            failed_lookups.append(f"{url}: {e}")
         return {"weekly_downloads": 0, "dependent_packages": 0, "ecosystem": "crates"}
 
     crate = data.get("crate", {})
@@ -888,7 +903,18 @@ def main():
             token=token,
         )
 
+    if failed_lookups:
+        result["overall_rating"] = "INCOMPLETE"
+        result["recommendation"] = (
+            "Not rated: some lookups failed. Retry, with GITHUB_TOKEN set if GitHub limited the rate."
+        )
+        result["failed_lookups"] = failed_lookups
+
     print(json.dumps(result, indent=2))
+    if failed_lookups:
+        sys.exit(2)
+    if "error" in result:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

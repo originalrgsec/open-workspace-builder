@@ -5,8 +5,11 @@ name: CI
 # All third-party Actions are pinned to a 40-char commit SHA per
 # `code/supply-chain-protection.md`. The trailing comment names the
 # tag or branch the SHA was on at pin time so audit-trail intent is
-# preserved across rotations. SHAs were resolved 2026-05-02 against
+# preserved across rotations. SHAs were resolved 2026-12-23 against
 # the upstream tag refs via `gh api repos/<owner>/<repo>/git/ref/tags/<tag>`.
+#
+# `enable-cache: false`: setup-uv turns its cache on by default since v5. A
+# cache is shared between runs, so a poisoned entry could reach a release.
 
 on:
   push:
@@ -27,19 +30,21 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       matrix:
         python-version: ["3.12", "3.13"]
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4 as of 2026-05-02
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1 as of 2026-12-23
         with:
           fetch-depth: 0  # full history needed for SBOM provenance drift check
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4 as of 2026-05-02
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2 as of 2026-12-23
         with:
           version: "0.13.6"
           checksum: "f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645"
+          enable-cache: false
 
       - name: Set up Python ${{ matrix.python-version }}
         run: uv python install ${{ matrix.python-version }}
@@ -73,14 +78,16 @@ jobs:
 
   sast:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4 as of 2026-05-02
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1 as of 2026-12-23
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4 as of 2026-05-02
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2 as of 2026-12-23
         with:
           version: "0.13.6"
           checksum: "f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645"
+          enable-cache: false
 
       - name: Install locked Semgrep
         run: uv sync --locked --python 3.12 --extra sast
@@ -111,14 +118,16 @@ jobs:
 
   dep-scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4 as of 2026-05-02
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1 as of 2026-12-23
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4 as of 2026-05-02
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2 as of 2026-12-23
         with:
           version: "0.13.6"
           checksum: "f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645"
+          enable-cache: false
 
       - name: Install every locked package
         run: uv sync --locked --python 3.12 --all-extras --all-groups
@@ -138,14 +147,18 @@ jobs:
     # nothing. release.yml and docs.yml run only after a merge or a tag, which
     # is too late to learn that they are broken.
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      files: ${{ steps.sums.outputs.files }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4 as of 2026-05-02
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1 as of 2026-12-23
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4 as of 2026-05-02
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2 as of 2026-12-23
         with:
           version: "0.13.6"
           checksum: "f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645"
+          enable-cache: false
 
       - name: Build package
         run: uv run --locked --python 3.12 --only-group build-tools pyproject-build --no-isolation
@@ -162,5 +175,46 @@ jobs:
           uv run --locked --python 3.12 --only-group sbom-tools python scripts/generate_sbom.py \
             --wheel dist/*.whl --version "$VERSION" --output "dist/owb-$VERSION.cdx.json"
 
+      - name: Upload the package as release.yml does
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2 as of 2026-12-23
+        with:
+          name: dry-run-dist-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Record what was uploaded
+        id: sums
+        run: |
+          cd dist
+          {
+            echo "files<<END_OF_SUMS"
+            sha256sum -- *
+            echo "END_OF_SUMS"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build site
         run: uv run --locked --python 3.12 --only-group docs mkdocs build --strict
+
+  artifact-round-trip:
+    # release.yml uploads the package in one job and downloads it in another.
+    # Do the same here, so that a broken artifact action shows up before a tag.
+    needs: release-dry-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Download the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2 as of 2026-12-23
+        with:
+          name: dry-run-dist-${{ github.run_attempt }}
+          path: dist/
+
+      - name: Compare it with what was uploaded
+        env:
+          EXPECTED: ${{ needs.release-dry-run.outputs.files }}
+        run: |
+          cd dist
+          ls -- *.whl *.tar.gz
+          test -n "$EXPECTED"
+          diff <(printf '%s\n' "$EXPECTED") <(sha256sum -- *)
