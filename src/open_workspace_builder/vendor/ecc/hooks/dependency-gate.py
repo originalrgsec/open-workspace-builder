@@ -501,10 +501,10 @@ _NPM_VALUES = frozenset(
         "--_auth --access --allow-directory --allow-file --allow-git --allow-remote "
         "--allow-scripts --also --audit-level --auth-type --before -C -c --ca --cache "
         "--cache-max --cache-min --cafile --call --cert --cidr --cpu --depth "
-        "--diff --diff-dst-prefix --diff-src-prefix --diff-unified --edit-dir "
-        "--editor --expect-result-count --expires --extension-file --fetch-retries "
+        "--diff --diff-dst-prefix --diff-src-prefix --diff-unified "
+        "--editor --expect-result-count --expires --fetch-retries "
         "--fetch-retry-factor --fetch-retry-maxtimeout --fetch-retry-mintimeout --fetch-timeout "
-        "--git --global-ignore-file --globalconfig --heading --https-proxy --include "
+        "--git --globalconfig --heading --https-proxy --include "
         "--init-author-email --init-author-name --init-author-url --init-license --init-module "
         "--init-type --init-version --init.author.email --init.author.name --init.author.url "
         "--init.license --init.module --init.version --install-strategy --key -L --libc "
@@ -512,10 +512,10 @@ _NPM_VALUES = frozenset(
         "--maxsockets --message --min-release-age --min-release-age-exclude --name --node-gyp "
         "--node-options --noproxy --omit --only --orgs --orgs-permission --os --otp -p "
         "--pack-destination --package --packages --packages-and-scopes-permission --password "
-        "--patches-dir --prefix --preid --provenance-file --proxy --registry "
+        "--prefix --preid --provenance-file --proxy --registry "
         "--replace-registry-host --save-prefix --sbom-format --sbom-type --scope --scopes "
         "--script-shell --searchexclude --searchlimit --searchopts --searchstaleness --shell "
-        "--tag --tag-version-prefix --to --token-description --umask --user-agent --userconfig "
+        "--tag --tag-version-prefix --token-description --umask --user-agent --userconfig "
         "--viewer -w --which --workspace"
     ).split()
 )
@@ -708,7 +708,7 @@ _INDEX_VARIABLES = re.compile(
     re.I | re.S,
 )
 _NULLABLE = re.compile(
-    r"^(?:--(?:expect-results|no|optional|production|workspaces|ws|yes)|-ws|-[A-Za-z]*[nOy])$"
+    r"^(?:--(?:expect-results|no|optional|production|workspaces|ws|yes)|-ws|-[A-Za-z]*[ny])$"
 )
 
 _Options = list[tuple[str, "str | None"]]

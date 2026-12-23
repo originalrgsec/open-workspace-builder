@@ -144,6 +144,8 @@ def _names(command: str) -> list[str]:
         "npm install --browser x",
         "npm install --description x",
         "npm install -p x",
+        "npm install --to x",
+        "npm install --patches-dir x",
         "npm -p install x",
         "npm install -D true x",
         "yarn add -T x",
