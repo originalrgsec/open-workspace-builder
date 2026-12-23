@@ -53,9 +53,7 @@ def drifted_workspace(tmp_path: Path, content_root: Path, default_config: Config
 
     # Expand 1 file with user additions → "modified"
     original = all_files[3].read_text(encoding="utf-8")
-    all_files[3].write_text(
-        original + "\n\n## User additions\nCustom section.\n", encoding="utf-8"
-    )
+    all_files[3].write_text(original + "\n\n## User additions\nCustom section.\n", encoding="utf-8")
 
     # Add 2 extra user files
     (ws / "my-notes.md").write_text("Personal notes\n", encoding="utf-8")
@@ -148,9 +146,7 @@ class TestMigrateSecurityBlocking:
             ),
         )
 
-        with patch(
-            "open_workspace_builder.engine.migrator.Scanner"
-        ) as MockScanner:
+        with patch("open_workspace_builder.engine.migrator.Scanner") as MockScanner:
             mock_instance = MagicMock()
             mock_instance.scan_file.return_value = flagged_verdict
             MockScanner.return_value = mock_instance
@@ -184,9 +180,7 @@ class TestMigrateSecurityBlocking:
             ),
         )
 
-        with patch(
-            "open_workspace_builder.engine.migrator.Scanner"
-        ) as MockScanner:
+        with patch("open_workspace_builder.engine.migrator.Scanner") as MockScanner:
             mock_instance = MagicMock()
             mock_instance.scan_file.return_value = malicious_verdict
             MockScanner.return_value = mock_instance
@@ -199,6 +193,22 @@ class TestMigrateSecurityBlocking:
             )
 
         assert report.summary["blocked"] > 0
+
+    def test_file_with_an_error_verdict_is_blocked(
+        self, drifted_workspace: Path, content_root: Path, default_config: Config
+    ) -> None:
+        with patch("open_workspace_builder.engine.migrator.Scanner") as scanner:
+            scanner.return_value.scan_file.return_value = ScanVerdict("a.md", "error", ())
+            report = migrate_workspace(
+                drifted_workspace,
+                config=default_config,
+                content_root=content_root,
+                accept_all=True,
+            )
+
+        assert report.summary["blocked"] > 0
+        assert report.summary["created"] == 0
+        assert report.summary["updated"] == 0
 
 
 class TestMigrateDryRun:
@@ -326,9 +336,7 @@ class TestMigrateReportFormatting:
                 MigrateAction(path="bar.md", action="blocked", reason="Security flagged"),
             ),
             summary={"created": 1, "updated": 0, "skipped": 0, "rejected": 0, "blocked": 1},
-            security_flags=(
-                ScanVerdict(file_path="bar.md", verdict="flagged", flags=()),
-            ),
+            security_flags=(ScanVerdict(file_path="bar.md", verdict="flagged", flags=()),),
         )
         text = format_migrate_report(report)
         assert "foo.md" in text
@@ -337,13 +345,9 @@ class TestMigrateReportFormatting:
 
     def test_format_shows_security_flags(self) -> None:
         report = MigrateReport(
-            actions=(
-                MigrateAction(path="evil.md", action="blocked", reason="Security flagged"),
-            ),
+            actions=(MigrateAction(path="evil.md", action="blocked", reason="Security flagged"),),
             summary={"created": 0, "updated": 0, "skipped": 0, "rejected": 0, "blocked": 1},
-            security_flags=(
-                ScanVerdict(file_path="evil.md", verdict="malicious", flags=()),
-            ),
+            security_flags=(ScanVerdict(file_path="evil.md", verdict="malicious", flags=()),),
         )
         text = format_migrate_report(report)
         assert "Security flags" in text

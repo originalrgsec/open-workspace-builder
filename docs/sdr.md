@@ -943,7 +943,7 @@ The number 36 was used in May for the cross-account work above.
 
 - Stories: OWB-S156 to OWB-S163 and OWB-SEC-007.
 - Goal: Close the gaps that a hostile agent skill could use: folder scans that skipped most files, scripts that were never read, and installs that the dependency gate did not recognize.
-- Version: v1.19.0 (folder scans, script rules, locked build tools) and v1.20.0 (dependency gate, supply-chain policy).
+- Version: v1.19.0 (folder scans, script rules, locked build tools) and v1.20.0 (dependency gate, supply-chain policy). v1.20.1 corrects bundled guidance and the README.
 - Security advisory: GHSA-w4hw-f65f-h832 covers folder scans in v1.18.5 and earlier.
 - The website is now checked after each deployment: every published page must match the build.
 

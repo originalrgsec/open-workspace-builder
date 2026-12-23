@@ -252,6 +252,24 @@ class TestSourceUpdater:
         assert "skills/b/SKILL.md" in summary.files_accepted
 
     @patch("open_workspace_builder.sources.updater._clone_or_fetch")
+    def test_file_with_an_error_verdict_is_blocked(
+        self,
+        mock_clone: MagicMock,
+        mock_config: "Config",
+        mock_discovery: MagicMock,
+        pass_auditor: MagicMock,
+        tmp_path: Path,
+    ) -> None:
+        from open_workspace_builder.security.scanner import ScanVerdict
+
+        scanner = MagicMock()
+        scanner.scan_file.return_value = ScanVerdict("a.md", "error", ())
+        updater = SourceUpdater(mock_config, scanner, mock_discovery, pass_auditor)
+        summary = updater.update("ecc", interactive=False, vendor_dir=tmp_path)
+        assert "skills/a/SKILL.md" in summary.files_blocked
+        assert summary.files_accepted == ()
+
+    @patch("open_workspace_builder.sources.updater._clone_or_fetch")
     def test_interactive_reject(
         self,
         mock_clone: MagicMock,
