@@ -229,7 +229,8 @@ class TestChecksFindProblems:
     def test_bootstrap_tier_without_index_warns(self, vault: Path) -> None:
         _add_project(vault, "Work", "app", "- [[projects/Work/app/_index]]")
         (vault / "_bootstrap.md").write_text(
-            "# B\n## Project Manifest\n### Work (clients)\n### Gone\n## Other\n### Not a tier\n"
+            "# B\n## Project Manifest\n### Work (clients)\n| Project |\n|---|\n| app |\n"
+            "### Gone\n## Other\n### Not a tier\n"
         )
         result = _run_audit(vault)
         assert "Tier 'Gone'" in result.stdout
@@ -444,6 +445,21 @@ class TestBootstrapProjects:
         result = self._bootstrap(vault, row, after="## Other\n| A | B |\n|---|---|\n| **No** | x |")
         assert result.returncode == 0, result.stdout
         assert "Warnings: 0\n" in result.stdout
+
+    @pytest.mark.parametrize("name", ["AI/ML Tool", "Sign-in: v2"])
+    def test_name_with_punctuation_is_found(self, vault: Path, name: str) -> None:
+        _add_project(vault, "Work", "tool", f"| [[projects/Work/tool/_index\\|{name}]] |")
+        result = self._bootstrap(vault, f"| **{name}** | Build | x |")
+        assert "Warnings: 0\n" in result.stdout
+
+    def test_projects_outside_a_table_warn(self, vault: Path) -> None:
+        text = "## Project Manifest\n### Work\n- Tool\n"
+        (vault / "_bootstrap.md").write_text(text)
+        assert "Warnings: 0\n" in _run_audit(vault).stdout, "an empty vault has nothing to list"
+        _add_project(vault, "Work", "tool", "| [[projects/Work/tool/_index]] |")
+        result = _run_audit(vault)
+        assert "lists no projects in a table" in result.stdout
+        assert "Warnings: 1\n" in result.stdout
 
 
 class TestUnclosedBlocks:

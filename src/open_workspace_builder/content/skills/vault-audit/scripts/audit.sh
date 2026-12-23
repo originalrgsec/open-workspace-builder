@@ -216,6 +216,9 @@ listed() {
     function known(line,   part, count, i) {
       count = split(line, part, /[][|*\/#(),:;]|\\|\.md| [-] | — | – /)
       for (i = 1; i <= count; i++) if (words(part[i]) != "") names[words(part[i])] = 1
+      # Again with "/" and ":" kept, for names such as "AI/ML Tool".
+      count = split(line, part, /[][|*#()]|\\| [-] | — | – /)
+      for (i = 1; i <= count; i++) if (words(part[i]) != "") names[words(part[i])] = 1
     }
     { known($0) }
     END {
@@ -508,6 +511,13 @@ else
       warn "Project '$label' in _bootstrap.md but not in any project index"
     fi
   done 3< "$WORK/manifest"
+  if ! grep -q '^project ' "$WORK/manifest"; then
+    for project_dir in "$PROJECTS_DIR"/*/*/; do
+      [[ ! -d "$project_dir" ]] && continue
+      warn "_bootstrap.md lists no projects in a table under ## Project Manifest, so none were compared"
+      break
+    done
+  fi
   echo "  Bootstrap consistency check complete."
 fi
 
