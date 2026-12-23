@@ -5,6 +5,44 @@ consecutive open-workspace-builder releases. Downstream consumers
 (claude-workspace-builder and any future packages depending on OWB)
 read this file to absorb breaking changes in their next sprint.
 
+## v1.18.5 → v1.19.0
+
+### Behavior changed: `Scanner.scan_directory` and `Scanner.scan_package`
+
+- **Before:** `glob_pattern` defaulted to `"*.md"`, so only markdown files directly
+  in the folder were opened.
+- **After:** `glob_pattern` defaults to `None`, and every markdown file, script and
+  `package.json` below the folder is opened. Passing a pattern works as before.
+
+**Consumer impact:** a scan can report files it never opened before. Shell scripts in
+a directory scan are judged by their contents.
+
+### Added: `ScanReport` fields
+
+`files_checked`, `out_of_scope`, `skipped`, `linked` and the property `incomplete`.
+All have defaults. **Check `incomplete` before you treat a report as clean:** it is
+true for an empty folder and whenever something was not checked.
+
+### Added: `Scanner.scan_file(..., allow_scripts=False, semantic=True)`
+
+The defaults keep the earlier behavior: shell scripts are refused, now including `.zsh`, `.bash` and
+other shells, and files with a shell header and no extension. A file that
+cannot be read now has the verdict `flagged` instead of `clean`.
+
+### Added: `SecurityConfig.scan_max_*`
+
+Six limits, listed in [Configuration](concepts/configuration.md#scan-limits).
+
+### Changed: exit code of `owb security scan`
+
+Exit 1 is new. It means the folder had nothing to check or some content was not
+checked. CI jobs that scan an empty folder will now fail.
+
+### Changed: MCP tool `owb_security_scan`
+
+The result has `incomplete`. When it is true, the call is an MCP error result that
+still carries `error` and every finding.
+
 ## v1.16.0 → v1.17.0
 
 ### Signature Changed — `sbom.builder.build_bom`

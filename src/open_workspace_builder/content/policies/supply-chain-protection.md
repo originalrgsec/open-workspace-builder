@@ -252,7 +252,7 @@ This procedure is the only sanctioned path for working around `dependency-gate` 
 | cargo-vet | MIT/Apache 2.0 | Rust supply chain review (Mozilla) | `cargo install cargo-vet` |
 | govulncheck | BSD-3 | Go vulnerability scanner (official Go team tool) | `go install golang.org/x/vuln/cmd/govulncheck@latest` |
 | npm audit | MIT (npm) | npm built-in advisory check | Built into npm (no install needed) |
-| uv | MIT/Apache 2.0 | Python package manager with native release-age filtering | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
+| uv | MIT/Apache 2.0 | Python package manager with native release-age filtering | `brew install uv` |
 
 ### 8. Persistence Layer (Claude Code / AI Assistants)
 

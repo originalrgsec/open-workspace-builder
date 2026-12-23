@@ -333,9 +333,9 @@ Risk scoring follows NIST SP 800-30 Rev. 1. Each identified threat is rated on l
 - **Threat(s) addressed:** T-007, T-011, T-013, T-015, T-017
 - **Description:** All content files (ECC updates, collaborator PRs, migration additions) pass through a three-layer security scan before acceptance. Layer 1: Structural validation (file type, size, encoding, Unicode anomalies). Layer 2: Pattern matching against known-bad indicators (external URLs, shell commands, sensitive file paths, stealth keywords, self-modification references, encoded payloads). Layer 3: Sandboxed semantic analysis (a separate Claude instance reviews the file for prompt injection, behavioral manipulation, and social engineering).
 - **NIST 800-53 Control:** SI-3 Malicious Code Protection, RA-5 Vulnerability Monitoring and Scanning, CA-8 Penetration Testing (adversarial test suite)
-- **Implementation:** `open_workspace_builder/security/` module with `structural.py`, `patterns.py`, `semantic.py`, and `scanner.py` orchestrator. Pattern library stored as data (`security/patterns.yaml`). Adversarial test suite in `tests/security/`.
+- **Implementation:** `open_workspace_builder/security/` module with `structural.py`, `patterns.py`, `semantic.py`, and `scanner.py` orchestrator. Pattern library stored as data (`security/patterns.yaml`). `enumerate.py` decides which files a directory scan opens, and `script_checks.py` checks scripts and `package.json`. Adversarial test suite in `tests/security/`.
 - **Status:** implemented
-- **Residual risk:** Adversarial evasion of the semantic layer (T-007) remains the highest residual risk. See M-007.
+- **Residual risk:** Adversarial evasion of the semantic layer (T-007) remains the highest residual risk. See M-007. Script rules recognize known shapes and can be written around. Before v1.19.0 a directory scan did not open subfolders or scripts.
 
 ### M-007: Adversarial Test Suite for Scanner
 
@@ -548,7 +548,7 @@ Risk scoring follows NIST SP 800-30 Rev. 1. Each identified threat is rated on l
 - Claude API provides adequate isolation between separate API calls. A malicious file analyzed in one call cannot influence the response of a subsequent call.
 - Git HTTPS/SSH transport provides integrity protection for fetched content. We do not independently verify content beyond what git provides.
 - The user's local filesystem is trusted. If an attacker has arbitrary write access to the user's machine, the threat model is moot.
-- Claude Code and Cowork do not execute agent/rule files as code. They are interpreted as natural language instructions. If a future Claude version adds code execution from these files, the threat model must be revised.
+- Agent and rule files are interpreted as instructions and not executed as code. Skills are different: a skill can bundle scripts, and its instructions can tell the agent to run them. The scanner therefore treats a skill folder, scripts included, as untrusted code.
 - The ECC upstream repo is maintained in good faith. The reputation ledger and security scanner are controls against compromise, not assumption of malice.
 ## Review Schedule
 

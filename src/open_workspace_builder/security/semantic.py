@@ -142,6 +142,18 @@ def analyze_cross_file(
     return _parse_response(response_text)
 
 
+def _category(value: object) -> str:
+    """A category named by the model, unless it is one that the scanner reserves.
+
+    A reserved one would turn a finding into a note that a check did not run.
+    """
+    from open_workspace_builder.security.scanner import INCOMPLETE_CATEGORIES
+
+    if not isinstance(value, str) or value in INCOMPLETE_CATEGORIES:
+        return "semantic"
+    return value
+
+
 def _parse_response(response_text: str) -> list[ScanFlag]:
     """Parse LLM's JSON response into ScanFlag list."""
     data = parse_json_object(response_text, context="API response")
@@ -150,7 +162,7 @@ def _parse_response(response_text: str) -> list[ScanFlag]:
     for f in data.get("flags", []):
         flags.append(
             ScanFlag(
-                category=f.get("category", "semantic"),
+                category=_category(f.get("category")),
                 severity=f.get("severity", "warning"),
                 evidence=f.get("evidence", ""),
                 description=f.get("explanation", ""),

@@ -45,12 +45,14 @@ class ConfirmationRequired:
 
 def _confirmation_response(message: str, action: str, **params: Any) -> dict[str, Any]:
     """Build a confirmation-required response dict."""
-    return asdict(ConfirmationRequired(
-        requires_confirmation=True,
-        message=message,
-        action=action,
-        parameters=params,
-    ))
+    return asdict(
+        ConfirmationRequired(
+            requires_confirmation=True,
+            message=message,
+            action=action,
+            parameters=params,
+        )
+    )
 
 
 # ── Serializers ──────────────────────────────────────────────────────────
@@ -81,6 +83,9 @@ def _serialize_scan_report(report: Any) -> dict[str, Any]:
         "directory": report.directory,
         "verdicts": [_serialize_scan_verdict(v) for v in report.verdicts],
         "summary": dict(report.summary),
+        "files_checked": report.files_checked,
+        "out_of_scope": report.out_of_scope,
+        "skipped": [{"path": s.path, "reason": s.reason} for s in report.skipped],
     }
 
 
@@ -141,12 +146,16 @@ def create_server() -> FastMCP:
         Layers: 1=structural checks, 2=pattern matching, 3=LLM semantic analysis.
         L1+L2 run by default. L3 requires explicit opt-in and confirmation.
         """
+        from open_workspace_builder.config import load_config
+        from open_workspace_builder.security.scanner import scan_limits
+
         effective_layers = tuple(layers) if layers else (1, 2)
+        security_config = load_config().security
 
         # L3 confirmation gate
         if 3 in effective_layers and not confirmed:
             target = Path(path)
-            item_count = _count_scannable_items(target)
+            item_count = _count_scannable_items(target, scan_limits(security_config))
             token_estimate = item_count * L3_TOKENS_PER_ITEM
             return _confirmation_response(
                 message=(
@@ -163,12 +172,10 @@ def create_server() -> FastMCP:
         # Batch confirmation gate (L1+L2 only, not for L3 which has its own gate)
         if 3 not in effective_layers:
             target = Path(path)
-            item_count = _count_scannable_items(target)
+            item_count = _count_scannable_items(target, scan_limits(security_config))
             if item_count >= BATCH_CONFIRM_THRESHOLD and not confirmed:
                 return _confirmation_response(
-                    message=(
-                        f"Scanning {item_count} items. This may take a moment. Proceed?"
-                    ),
+                    message=(f"Scanning {item_count} items. This may take a moment. Proceed?"),
                     action="owb_security_scan",
                     path=path,
                     layers=list(effective_layers),
@@ -176,13 +183,14 @@ def create_server() -> FastMCP:
                     include_sast=include_sast,
                 )
 
-        from open_workspace_builder.security.scanner import Scanner
+        from open_workspace_builder.security.scanner import Scanner, is_incomplete
 
-        scanner = Scanner(layers=effective_layers)
+        scanner = Scanner(layers=effective_layers, security_config=security_config)
         target = Path(path)
 
         if target.is_file():
-            verdict = scanner.scan_file(target)
+            verdict = scanner.scan_file(target, allow_scripts=True)
+            incomplete = is_incomplete(verdict)
             result: dict[str, Any] = {
                 "type": "file_scan",
                 **_serialize_scan_verdict(verdict),
@@ -190,6 +198,14 @@ def create_server() -> FastMCP:
         else:
             report = scanner.scan_directory(target)
             result = {"type": "directory_scan", **_serialize_scan_report(report)}
+            incomplete = report.incomplete
+
+        result["incomplete"] = incomplete
+        if incomplete:
+            result["error"] = (
+                "Some content was not checked, or there was nothing to check. "
+                "This is not a clean result."
+            )
 
         # Note L3 availability if not used
         if 3 not in effective_layers:
@@ -198,7 +214,7 @@ def create_server() -> FastMCP:
                 "Pass layers=[1,2,3] and confirmed=true to enable it."
             )
 
-        return result
+        return _error_result(result) if incomplete else result
 
     @mcp.tool()
     def owb_audit_deps(
@@ -276,11 +292,26 @@ def create_server() -> FastMCP:
 # ── Utility functions ────────────────────────────────────────────────────
 
 
-def _count_scannable_items(target: Path) -> int:
+def _error_result(result: dict[str, Any]) -> Any:
+    """Mark a result as an error for the client, and keep everything in it."""
+    import json
+
+    from mcp.types import CallToolResult, TextContent
+
+    return CallToolResult(
+        isError=True,
+        structuredContent=result,
+        content=[TextContent(type="text", text=json.dumps(result, indent=2))],
+    )
+
+
+def _count_scannable_items(target: Path, limits: Any = None) -> int:
     """Count the number of files that would be scanned in a path."""
     if target.is_file():
         return 1
-    return sum(1 for f in target.glob("*.md") if f.is_file())
+    from open_workspace_builder.security.enumerate import enumerate_files
+
+    return len(enumerate_files(target, limits).files)
 
 
 def _find_policy_file(project_path: str) -> Path | None:

@@ -17,7 +17,7 @@ The rules live in the workspace's `.claude/rules/` directory and are version-con
 
 ### Security scanner patterns
 
-The three-layer security scanner uses a pattern registry with 58 known attack signatures across 12 categories. These patterns are policy definitions: each one specifies what to detect, what severity to assign, and what action to take (block, warn, or inform). The registry is extensible — users can add custom patterns for their own policy requirements.
+The three-layer security scanner uses a pattern registry with 63 known attack signatures across 13 categories. These patterns are policy definitions: each one specifies what to detect, what severity to assign, and what action to take (block, warn, or inform). The registry is extensible — users can add custom patterns for their own policy requirements.
 
 Categories include prompt injection, data exfiltration, shell command execution, stealth techniques, MCP manipulation, and jailbreak attempts.
 

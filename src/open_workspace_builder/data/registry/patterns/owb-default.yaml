@@ -19,3 +19,4 @@ payload:
     - owb-jailbreak
     - owb-markdown-exfil
     - owb-mcp-manipulation
+    - owb-remote-execution

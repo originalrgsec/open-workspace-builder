@@ -268,6 +268,10 @@ def _step_security_patterns() -> SecurityConfig:
         "owb-privilege",
         "owb-sensitive-paths",
         "owb-prompt-injection",
+        "owb-jailbreak",
+        "owb-markdown-exfil",
+        "owb-mcp-manipulation",
+        "owb-remote-execution",
     ]
     selected: list[str] = []
     for pid in pattern_ids:

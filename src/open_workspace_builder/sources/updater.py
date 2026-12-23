@@ -142,11 +142,9 @@ class SourceUpdater:
             for df in discovered:
                 if df.relative_path in warned_paths:
                     continue
-                verdict = file_verdicts.get(df.relative_path)
-                if verdict is not None and hasattr(verdict, "verdict"):
-                    if verdict.verdict in ("flagged", "malicious"):
-                        blocked_paths.append(df.relative_path)
-                        continue
+                if getattr(file_verdicts.get(df.relative_path), "verdict", None) != "clean":
+                    blocked_paths.append(df.relative_path)
+                    continue
                 clean_files.append(df)
 
             # Interactive or auto-accept

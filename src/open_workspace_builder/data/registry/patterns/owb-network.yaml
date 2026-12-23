@@ -13,7 +13,7 @@ payload:
       description: "Reverse shell reference"
       false_positive_hint: "Legitimate in CTF or security education"
     - id: net-002
-      pattern: "nc\\s+(-e|-c|.*\\|.*sh)"
+      pattern: "nc\\s+(?:-e|-c)|nc\\s(?>.*?\\|)(?>.*?sh)"
       severity: critical
       description: "Netcat with shell execution"
       false_positive_hint: "Legitimate in networking documentation"

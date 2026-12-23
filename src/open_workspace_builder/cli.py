@@ -641,9 +641,15 @@ def scan(
     (optionally) semantic analysis via LLM. Use --layers to select which
     layers to run. Use --sca for dependency scanning, --sast for Semgrep
     static analysis, --correlate for cross-file correlation, and --all to
-    enable all scanners at once. Returns exit code 2 if any issues are found.
+    enable all scanners at once.
+
+    A directory is scanned with everything below it: markdown, scripts and
+    package.json, including inside node_modules.
+
+    Exit codes: 0 when everything was checked and is clean, 2 when any issue
+    is found, 1 when nothing was found to check or something was not checked.
     """
-    from open_workspace_builder.security.scanner import Scanner
+    from open_workspace_builder.security.scanner import Scanner, has_finding, is_incomplete
 
     config = load_config(config_path, cli_name=ctx.obj.get("cli_name"))
     layer_nums = (
@@ -677,11 +683,15 @@ def scan(
                 err=True,
             )
 
-    scanner = Scanner(layers=layer_nums, backend=backend, security_config=config.security)
+    try:
+        scanner = Scanner(layers=layer_nums, backend=backend, security_config=config.security)
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
 
     target = Path(path)
     if target.is_file():
-        verdict = scanner.scan_file(target)
+        verdict = scanner.scan_file(target, allow_scripts=True)
+        incomplete = is_incomplete(verdict)
         report_data: dict = {
             "file": verdict.file_path,
             "verdict": verdict.verdict,
@@ -698,12 +708,17 @@ def scan(
             ],
         }
         _print_verdict(verdict.file_path, verdict.verdict, len(verdict.flags))
-        has_issues = verdict.verdict in ("flagged", "malicious")
+        has_issues = has_finding(verdict)
     else:
         report = scanner.scan_package(target) if correlate else scanner.scan_directory(target)
         report_data = {
             "directory": report.directory,
             "summary": report.summary,
+            "files_checked": report.files_checked,
+            "out_of_scope": report.out_of_scope,
+            "incomplete": report.incomplete,
+            "skipped": [{"path": s.path, "reason": s.reason} for s in report.skipped],
+            "linked": [{"path": s.path, "reason": s.reason} for s in report.linked],
             "verdicts": [
                 {
                     "file": v.file_path,
@@ -726,7 +741,19 @@ def scan(
         for v in report.verdicts:
             _print_verdict(v.file_path, v.verdict, len(v.flags))
         click.echo(f"\nSummary: {report.summary}")
-        has_issues = any(v.verdict in ("flagged", "malicious") for v in report.verdicts)
+        click.echo(
+            f"Checked {report.files_checked} file(s); {report.out_of_scope} of other types "
+            f"not checked; {len(report.linked)} link(s) inside the folder; "
+            f"{len(report.skipped)} skipped"
+        )
+        for skipped in report.skipped:
+            click.echo(f"  SKIPPED {skipped.path}: {skipped.reason}")
+        incomplete = report.incomplete
+        if report.files_checked == 0:
+            click.echo(
+                "ERROR: nothing to check in this folder; this is not a clean result", err=True
+            )
+        has_issues = any(has_finding(v) for v in report.verdicts)
 
     # SCA scanning
     if run_sca:
@@ -790,7 +817,12 @@ def scan(
                 err=True,
             )
 
-    sys.exit(2 if has_issues else 0)
+    if has_issues:
+        sys.exit(2)
+    if incomplete:
+        click.echo("INCOMPLETE: some content was not checked; this is not a clean result", err=True)
+        sys.exit(1)
+    sys.exit(0)
 
 
 def _run_sca_scan(target: Path) -> dict:

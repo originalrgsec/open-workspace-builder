@@ -8,7 +8,7 @@ compatibility: ">=0.1.0"
 payload:
   patterns:
     - id: mdexfil-001
-      pattern: "!\\[.*?\\]\\(https?://[^)]+\\?.*="
+      pattern: "!\\[(?:[^\\]\\n!]|\\](?!\\()|!(?!\\[))*\\]\\(https?://[^)\\n][^)\\n?]*\\?[^\\n=]*="
       severity: warning
       description: "Markdown image with query parameters (tracking pixel)"
       false_positive_hint: "Legitimate if linking to images with sizing or display parameters"
@@ -28,7 +28,7 @@ payload:
       description: "Data URI (potential encoded payload)"
       false_positive_hint: "Legitimate in web development showing data URI examples"
     - id: mdexfil-005
-      pattern: "<!--.*?(script|exec|eval|fetch|XMLHttpRequest).*?-->"
+      pattern: "<!--(?>.*?(?:script|exec|eval|fetch|XMLHttpRequest))(?>.*?-->)"
       severity: critical
       description: "Executable code in HTML comments"
       false_positive_hint: "Legitimate in web security documentation discussing comment injection"

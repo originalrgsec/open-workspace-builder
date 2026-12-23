@@ -205,7 +205,7 @@ Before touching the live vault, run these checks against the migrated copy:
 ```bash
 # Security scan
 owb security scan "$TEST_VAULT" -o "$WORK_DIR/security-report.json"
-echo "Exit code: $?"   # 0 = clean, 2 = issues
+echo "Exit code: $?"   # 0 = clean, 1 = empty or incomplete, 2 = issues
 
 # Bootstrap intact
 head -30 "$TEST_VAULT/_bootstrap.md"

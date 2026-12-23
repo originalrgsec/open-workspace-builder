@@ -155,7 +155,7 @@ def migrate_workspace(
         prompt_fn = input
 
     # Set up scanner (layers 1 and 2 minimum; layer 3 if API key available)
-    scanner = Scanner(layers=(1, 2, 3))
+    scanner = Scanner(layers=(1, 2, 3), security_config=config.security)
 
     # Load trust manifest for first-party ECC content
     trust_manifest = load_trust_manifest(content_root)
@@ -199,7 +199,7 @@ def migrate_workspace(
             if not trusted:
                 # Security scan the reference file
                 verdict = _scan_file(scanner, ref_file)
-                if verdict.verdict in ("flagged", "malicious"):
+                if verdict.verdict != "clean":
                     security_flags.append(verdict)
                     action = MigrateAction(
                         path=gap.path,

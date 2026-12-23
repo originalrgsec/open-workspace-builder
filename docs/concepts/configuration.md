@@ -72,6 +72,20 @@ security:
 
 `sca_enabled` and `sast_enabled` defaulted to `false` in earlier versions. As of v1.2.0, both default to `true`. Existing configs that explicitly set these to `false` will continue to be respected.
 
+### Scan limits
+
+`owb security scan` on a directory stops at these limits and reports an incomplete scan. The values shown are the defaults.
+
+```yaml
+security:
+  scan_max_file_bytes: 1048576        # one file
+  scan_max_files: 5000                # files in one scan
+  scan_max_total_bytes: 104857600     # all files together
+  scan_max_seconds: 300               # whole scan, checked between files
+  scan_max_semantic_files: 100        # files sent to the Layer 3 model
+  scan_max_semantic_bytes: 1048576    # bytes sent to the Layer 3 model
+```
+
 ### Custom Model Pricing
 
 Override API-equivalent pricing for models not in the built-in registry by creating `~/.owb/pricing.yaml`:

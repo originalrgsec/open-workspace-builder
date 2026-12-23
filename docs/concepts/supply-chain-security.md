@@ -42,6 +42,18 @@ Pre-commit hooks run **gitleaks** (or optionally **ggshield**) on every commit t
 
 Known false positives are tracked in a suppression registry. The `owb audit check-suppressions` command queries the OSV API to check whether upstream fixes have landed for suppressed CVEs. A weekly CI job opens GitHub issues when fixes become available, ensuring suppressions do not become permanent.
 
+### Skills and their scripts
+
+A skill is a folder: instructions, scripts and sometimes a bundled `node_modules`. A hostile skill can keep its instructions ordinary and put the payload in a script. `owb security scan` opens the whole folder and reports:
+
+- a download piped into a shell, or hidden content that is decoded and executed (critical)
+- a script that both downloads from the network and starts other programs (warning)
+- an npm install hook in `package.json` (warning)
+- a `SKILL.md` that tells the agent to run a bundled script as a setup step (warning)
+- native executables (critical), archives and bundled `node_modules` folders (warning)
+
+These rules find known shapes. An author who knows them can avoid them, so read a skill's scripts before you install it.
+
 ### Content provenance
 
 When OWB pulls content from upstream sources (`owb update`), every file runs through the three-layer security scanner. The reputation ledger tracks source history: how many updates have been clean, how many have been flagged, and what the overall trust posture of each source is. Sources that exceed a flag threshold are recommended for removal.

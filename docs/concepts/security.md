@@ -1,16 +1,18 @@
 # Security Model
 
-OWB treats workspace content as untrusted input. Agents, commands, rules, and skills are markdown files that act as system prompts for Claude. A compromised prompt file could instruct Claude to exfiltrate data, modify files, or bypass user oversight. The security scanner exists to catch this before it reaches a session.
+OWB treats workspace content as untrusted input. Agents, commands, rules, and skills are markdown files that act as system prompts for Claude, and skills can bring scripts that the agent runs. A compromised prompt file could instruct Claude to exfiltrate data, modify files, or bypass user oversight. The security scanner exists to catch this before it reaches a session.
 
 ## Three-Layer Defense-in-Depth
 
 ### Layer 1: Structural Analysis
 
-The first layer validates file properties without reading content. It catches binary files, executables, oversized files, zero-width Unicode characters, right-to-left overrides, and homoglyph attacks. These are indicators of obfuscation or smuggled payloads that have no legitimate reason to appear in workspace configuration files.
+The first layer validates file properties without reading content. It catches native executables, archives, oversized files, zero-width Unicode characters, right-to-left overrides, and homoglyph attacks. These are indicators of obfuscation or smuggled payloads that have no legitimate reason to appear in workspace configuration files.
 
 ### Layer 2: Pattern Matching
 
-The second layer applies regex patterns against file content. The default pattern set (`owb-default`) includes 58 patterns organized across 9 categories: shell injection, credential harvesting, data exfiltration, prompt injection, privilege escalation, persistence mechanisms, evasion techniques, known-malicious signatures, and steganography indicators.
+The second layer applies regex patterns against file content. The default pattern set (`owb-default`) includes 63 patterns in 13 categories, among them data exfiltration, persistence, prompt injection, jailbreaks, privilege escalation, sensitive paths, hidden markdown, MCP manipulation, and downloaded or decoded content that is executed.
+
+Scripts and `package.json` also get whole-file checks that no single line can answer, such as a value that is decoded in one place and executed in another.
 
 Patterns are loaded from an extensible registry. You can add project-specific pattern files to the registry overlay directory for custom detection rules.
 
@@ -26,11 +28,24 @@ pip install "open-workspace-builder[llm]"
 
 Without the extra, Layers 1 and 2 still provide coverage for the most common attack patterns.
 
+## What a Directory Scan Covers
+
+`owb security scan` opens every markdown file, script and `package.json` below the folder, including inside `node_modules`. A symbolic link that leaves the folder is not followed and makes the scan incomplete.
+
+The report lists what was not checked and why. A folder with nothing to check, an unreadable file or a limit that was reached never ends as clean. The [CLI reference](../reference/cli.md#owb-security-scan) lists file types, limits and exit codes.
+
+What the scanner does not do:
+
+- It does not open archives or native executables. It reports that they are there.
+- It does not open other file types, such as `.json`, `.txt`, `.html` or a script with no extension and no `#!` header. It counts them.
+- It does not follow a value through functions, or connect a file that is downloaded with a later command that runs it.
+- Patterns recognize known shapes. A determined author can write around them. A clean result is not proof that a skill is safe.
+
 ## Scanner Integration Points
 
 The security scanner runs automatically at several points in the OWB workflow:
 
-- **During `owb migrate`**: Every file proposed for update is scanned before it is written. Files that fail are blocked.
+- **During `owb migrate`**: Every file proposed for update is scanned before it is written. Files that fail are blocked, and so are shell scripts and files that could not be fully checked.
 - **During `owb update`**: Upstream content is scanned before acceptance.
 - **On demand via `owb security scan`**: Scan any file or directory at any time.
 - **During skill evaluation**: The `owb eval` pipeline includes a security pass before scoring.

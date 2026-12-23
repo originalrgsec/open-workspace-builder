@@ -131,9 +131,7 @@ class TestScanWithScaFlag:
         mock_sca.assert_called_once()
 
     @patch("open_workspace_builder.cli._run_sca_scan")
-    def test_sca_clean(
-        self, mock_sca: MagicMock, runner: CliRunner, tmp_path: Path
-    ) -> None:
+    def test_sca_clean(self, mock_sca: MagicMock, runner: CliRunner, tmp_path: Path) -> None:
         target = tmp_path / "src"
         target.mkdir()
         (target / "app.py").write_text("print('hello')\n", encoding="utf-8")
@@ -179,9 +177,7 @@ class TestScanWithSastFlag:
         assert result.exit_code == 2
 
     @patch("open_workspace_builder.cli._run_sast_scan")
-    def test_sast_clean(
-        self, mock_sast: MagicMock, runner: CliRunner, tmp_path: Path
-    ) -> None:
+    def test_sast_clean(self, mock_sast: MagicMock, runner: CliRunner, tmp_path: Path) -> None:
         target = tmp_path / "src"
         target.mkdir()
         (target / "app.py").write_text("print('hello')\n", encoding="utf-8")
@@ -235,7 +231,7 @@ class TestScanDefaultFlags:
         """SCA and SAST run by default since OWB-S092 changed defaults to True."""
         target = tmp_path / "src"
         target.mkdir()
-        (target / "clean.txt").write_text("hello\n", encoding="utf-8")
+        (target / "clean.md").write_text("hello\n", encoding="utf-8")
 
         out = tmp_path / "report.json"
         result = runner.invoke(owb, ["security", "scan", str(target), "-o", str(out)])
