@@ -23,7 +23,7 @@ This skill runs a two-layer audit of the Obsidian knowledge vault: a mechanical 
 
 ## Step 1: Locate the Vault
 
-The vault lives at `Claude Context/Obsidian/` inside the user's workspace folder. Confirm the path exists before proceeding. The typical full path in Cowork is `/sessions/*/mnt/Claude Cowork/Claude Context/Obsidian/`.
+The vault lives at `Obsidian/` inside the user's workspace folder (older workspaces: `Claude Context/Obsidian/`). Confirm the path exists before proceeding. The typical full path in Cowork is `/sessions/*/mnt/Claude Cowork/Obsidian/`.
 
 ## Step 2: Run the Mechanical Audit Script
 
@@ -35,14 +35,14 @@ bash <skill-path>/scripts/audit.sh "<vault-path>"
 
 The script checks six categories:
 
-1. **Wiki link resolution** — Every `[[...]]` link in every `.md` file (excluding templates) resolves to a real file. Story forward-references in SDR files are flagged as warnings, not issues, because those files are created at implementation time.
-2. **Index-to-disk consistency** — Every project folder on disk appears in its tier's `_index.md`, and every project linked in an index has a corresponding folder.
-3. **Bootstrap manifest consistency** — Every project in `_bootstrap.md` appears in `projects/_index.md` (with normalized name matching to handle display-name vs folder-name differences).
+1. **Wiki link resolution** — Every `[[...]]` link in every `.md` file (excluding templates) resolves to a real file, and every `#header` in a link exists in that file. Links to story files that do not exist yet are shown as information, because those files are created at implementation time.
+2. **Index-to-disk consistency** — Every project folder on disk is linked from its tier's `_index.md`, and every project linked in an index has a corresponding folder.
+3. **Bootstrap manifest consistency** — Every tier heading under Project Manifest in `_bootstrap.md` has a `projects/<Tier>/_index.md`. A missing one is a warning.
 4. **Stale inbox references** — Wiki links (`[[research/inbox/...]]`) in project files that should have been updated to `research/processed/` or `research/archive/`. Prose mentions of the inbox in workflow docs and session logs are excluded.
 5. **Frontmatter validation** — All `status.md` files have a `last-updated` or `updated` field. All processed research notes have a `projects:` field.
-6. **Required structural files** — Critical vault files exist (`_bootstrap.md`, `_index.md`, all area indexes). Every project folder has both `_index.md` and `status.md`.
+6. **Required structural files** — Critical vault files exist (`_bootstrap.md`, `_index.md`, all area indexes). Every project folder has both `_index.md` and `status.md`; a project whose `_index.md` says `status: parked` needs no `status.md`.
 
-The script exits with code 0 (pass) or 1 (issues found). Warnings do not cause failure.
+The script exits with code 0 (pass), 1 (issues found) or 2 (incomplete: no vault, no temporary folder, or something could not be read). Warnings do not cause failure. Never report exit code 2 as a pass: fix the cause it names and run it again.
 
 Capture and present the full output to the user.
 

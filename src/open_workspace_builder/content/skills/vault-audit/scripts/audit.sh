@@ -1,19 +1,39 @@
 #!/usr/bin/env bash
 # vault-audit: Mechanical integrity checks for the Obsidian knowledge vault.
 # Checks wiki links, index-to-disk consistency, frontmatter fields, and stale references.
-# Exit code: 0 = all clean, 1 = issues found.
 #
 # Usage: bash audit.sh [VAULT_PATH]
 #   VAULT_PATH defaults to the first argument or auto-detects from common locations.
+#
+# Exit code:
+#   0 = every check ran and found no issue
+#   1 = every check ran and at least one issue was found
+#   2 = the audit is incomplete: no vault, no temp folder, or a check could not run
+#
+# Works with the bash 3.2, BSD grep and BSD awk that macOS ships, and with the
+# GNU tools. Do not use `grep -P`: BSD grep lacks it.
 
 set -uo pipefail
+
+# Compare bytes, so a file that is not valid UTF-8 cannot stop awk or tr.
+export LC_ALL=C
+
+for tool in awk basename cat dirname find grep mktemp rm sed sort tr; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "ERROR: '$tool' is not installed; the audit cannot run."
+    exit 2
+  fi
+done
 
 # --- Configuration ---
 VAULT_PATH="${1:-}"
 if [[ -z "$VAULT_PATH" ]]; then
   for candidate in \
+    "/sessions/"*"/mnt/Claude Cowork/Obsidian" \
     "/sessions/"*"/mnt/Claude Cowork/Claude Context/Obsidian" \
+    "$HOME/Claude Cowork/Obsidian" \
     "$HOME/Claude Cowork/Claude Context/Obsidian" \
+    "$HOME/Documents/Obsidian" \
     "$HOME/Documents/Claude Context/Obsidian"; do
     if [[ -d "$candidate" ]]; then
       VAULT_PATH="$candidate"
@@ -26,25 +46,44 @@ if [[ -z "$VAULT_PATH" || ! -d "$VAULT_PATH" ]]; then
   echo "ERROR: Vault path not found. Pass it as the first argument."
   exit 2
 fi
+VAULT_PATH="${VAULT_PATH%/}"
+# A path that starts with "-" would be read as an option.
+[[ "$VAULT_PATH" == -* ]] && VAULT_PATH="./$VAULT_PATH"
+NESTED_ROOT="$VAULT_PATH/Claude Context/Obsidian"
 
-ISSUES_FILE=$(mktemp)
-WARNINGS_FILE=$(mktemp)
-echo "0" > "$ISSUES_FILE"
-echo "0" > "$WARNINGS_FILE"
-trap 'rm -f "$ISSUES_FILE" "$WARNINGS_FILE"' EXIT
+# Plain `mktemp` ignores TMPDIR on macOS, so name the folder explicitly.
+TEMP_BASE="${TMPDIR:-/tmp}"
+if ! WORK=$(mktemp -d "${TEMP_BASE%/}/vault-audit.XXXXXX") || [[ ! -d "$WORK" ]]; then
+  echo "ERROR: Cannot create a temporary folder in $TEMP_BASE; nothing was audited."
+  exit 2
+fi
+trap 'rm -rf "$WORK"' EXIT
+
+# Loops below read from files, not pipes. A loop fed by a pipe runs in a
+# subshell, where these counters and a failed command would be lost.
+ISSUES=0
+WARNINGS=0
+NOT_RUN=0
 
 issue() {
-  local count
-  count=$(cat "$ISSUES_FILE")
-  echo $((count + 1)) > "$ISSUES_FILE"
+  ISSUES=$((ISSUES + 1))
   echo "  ISSUE: $1"
 }
 
 warn() {
-  local count
-  count=$(cat "$WARNINGS_FILE")
-  echo $((count + 1)) > "$WARNINGS_FILE"
+  WARNINGS=$((WARNINGS + 1))
   echo "  WARN:  $1"
+}
+
+# Expected conditions: shown, not counted.
+info() {
+  echo "  INFO:  $1"
+}
+
+# Something could not be examined. The audit can no longer pass.
+not_run() {
+  NOT_RUN=$((NOT_RUN + 1))
+  echo "  ERROR: $1"
 }
 
 section() {
@@ -52,56 +91,190 @@ section() {
   echo "=== $1 ==="
 }
 
+# list_files OUTPUT FIND-ARGS... writes NUL-separated paths to OUTPUT.
+list_files() {
+  local output="$1"
+  shift
+  find "$@" -print0 > "$output" || not_run "Could not list every file under $1"
+}
+
+# matches FILE GREP-ARGS... returns 0 on a match and 1 on none. A file that
+# cannot be read is reported and returns 2.
+matches() {
+  local file="$1"
+  shift
+  grep -q "$@" "$file" 2>/dev/null
+  local status=$?
+  if [[ $status -gt 1 ]]; then
+    not_run "Could not search ${file#"$VAULT_PATH"/}"
+    return 2
+  fi
+  return $status
+}
+
+# has_field FILE PATTERN: is there a matching line in the first 20?
+# Returns 0, 1 or 2 like `matches`.
+has_field() {
+  FIELD="$2" awk '
+    NR > 20 { exit }
+    $0 ~ ENVIRON["FIELD"] { found = 1; exit }
+    END { exit !found }
+  ' "$1" 2>/dev/null
+  local status=$?
+  if [[ $status -gt 1 ]]; then
+    not_run "Could not read ${1#"$VAULT_PATH"/}"
+    return 2
+  fi
+  return $status
+}
+
+# Prints a file without HTML comments, fenced code blocks and inline code,
+# where [[...]] is an example or a shell test and not a link.
+prose() {
+  awk '
+    /^[[:space:]]*```/ && !comment { fence = !fence; next }
+    fence { next }
+    {
+      line = $0
+      gsub(/`[^`]*`/, "", line)
+      out = ""
+      while (line != "") {
+        if (comment) {
+          end = index(line, "-->")
+          if (!end) { line = ""; break }
+          line = substr(line, end + 3)
+          comment = 0
+        } else {
+          start = index(line, "<!--")
+          if (!start) { out = out line; break }
+          out = out substr(line, 1, start - 1)
+          line = substr(line, start + 4)
+          comment = 1
+        }
+      }
+      print out
+    }
+  ' "$1" 2>/dev/null
+}
+
+# Lowercase, with every run of other characters replaced by one hyphen.
+slugify() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//'
+}
+
+# header_exists ANCHOR FILE returns 0, 1 or 2 like `matches`. Obsidian accepts
+# `#Module: X`, `#Module X` and `#module-x` for the header `## Module: X`.
+# `#Section#Subsection` names a path of headers; the last one is checked.
+header_exists() {
+  local anchor="${1##*#}" file="$2"
+  ANCHOR="$anchor" SLUG="$(slugify "$anchor")" awk '
+    /^#+[[:space:]]/ {
+      sub(/^#+[[:space:]]+/, ""); sub(/[[:space:]]+$/, "")
+      slug = tolower($0)
+      gsub(/[^a-z0-9]+/, "-", slug); sub(/^-/, "", slug); sub(/-$/, "", slug)
+      if (tolower($0) == tolower(ENVIRON["ANCHOR"]) ||
+          (slug != "" && slug == ENVIRON["SLUG"])) { found = 1; exit }
+    }
+    END { exit !found }
+  ' "$file" 2>/dev/null
+  local status=$?
+  if [[ $status -gt 1 ]]; then
+    not_run "Could not read ${file#"$VAULT_PATH"/}"
+    return 2
+  fi
+  return $status
+}
+
+list_files "$WORK/markdown" "$VAULT_PATH" -name "*.md" -not -path "*/.smart-env/*" \
+  -not -path "*/_templates/*" -not -path "*/_archived/*"
+# A check that examines nothing is a failure, not a clean result.
+if [[ ! -s "$WORK/markdown" ]]; then
+  echo "ERROR: No markdown files found in $VAULT_PATH; nothing to audit."
+  exit 2
+fi
+
+# Every path in the vault and, on the same line of a second file, its name.
+if ! find "$VAULT_PATH" ! -name $'*\n*' > "$WORK/paths" ||
+   ! sed 's|.*/||' "$WORK/paths" > "$WORK/names"; then
+  not_run "Could not list every file under $VAULT_PATH"
+fi
+
 # --- Check 1: Wiki Link Resolution ---
 section "Wiki Link Resolution"
 echo "Scanning all .md files for [[...]] links and verifying targets exist..."
 
-find "$VAULT_PATH" -name "*.md" -not -path "*/.smart-env/*" -not -path "*/_templates/*" -print0 | while IFS= read -r -d '' mdfile; do
-  rel_file="${mdfile#$VAULT_PATH/}"
-  # Extract wiki links: [[target]] or [[target|display]]
-  grep -oP '\[\[([^\]|]+)' "$mdfile" 2>/dev/null | sed 's/\[\[//' | while read -r target; do
-    [[ -z "$target" ]] && continue
-    [[ "$target" == http* ]] && continue
-    [[ "$target" == "#"* ]] && continue
+BEFORE=$((ISSUES + NOT_RUN))
+while IFS= read -r -d '' mdfile <&3; do
+  rel_file="${mdfile#"$VAULT_PATH"/}"
+  # [[target]], [[target|display]] or, in a table, [[target\|display]].
+  if ! prose "$mdfile" > "$WORK/prose" || ! awk '
+    {
+      while (match($0, /\[\[[^]|]+/)) {
+        target = substr($0, RSTART + 2, RLENGTH - 2)
+        sub(/\\$/, "", target)
+        print target
+        $0 = substr($0, RSTART + RLENGTH)
+      }
+    }
+  ' "$WORK/prose" > "$WORK/links"; then
+    not_run "Could not read $rel_file"
+    continue
+  fi
 
-    found=false
+  while read -r raw_target <&4; do
+    [[ -z "$raw_target" || "$raw_target" == http* || "$raw_target" == "#"* ]] && continue
 
-    # Try vault-root-relative with and without .md
-    if [[ -f "$VAULT_PATH/$target" || -d "$VAULT_PATH/$target" ]]; then
-      found=true
-    elif [[ -f "$VAULT_PATH/${target}.md" ]]; then
-      found=true
-    fi
+    target="${raw_target%%#*}"
+    anchor=""
+    [[ "$raw_target" == *"#"* ]] && anchor="${raw_target#*#}"
 
-    # Try file-directory-relative (Obsidian same-folder resolution)
-    if [[ "$found" == false ]]; then
-      file_dir=$(dirname "$mdfile")
-      if [[ -f "$file_dir/$target" || -f "$file_dir/${target}.md" ]]; then
-        found=true
+    # From the vault root, then from the note's own folder.
+    resolved=""
+    file_dir=$(dirname "$mdfile")
+    for candidate in "$VAULT_PATH/$target" "$VAULT_PATH/$target.md" \
+                     "$file_dir/$target" "$file_dir/$target.md"; do
+      if [[ -e "$candidate" ]]; then
+        resolved="$candidate"
+        break
+      fi
+    done
+
+    # Obsidian also finds a note by name alone, anywhere in the vault.
+    if [[ -z "$resolved" ]]; then
+      name=$(basename -- "$target")
+      hit=$(grep -n -x -F -e "$name" -e "$name.md" "$WORK/names")
+      if [[ $? -gt 1 ]]; then
+        not_run "Could not search the file list for [[$raw_target]]"
+        continue
+      fi
+      if [[ -n "$hit" ]]; then
+        resolved=$(sed -n "${hit%%:*}p" "$WORK/paths")
       fi
     fi
 
-    # Obsidian shortest-path resolution: search entire vault for basename match
-    if [[ "$found" == false ]]; then
-      basename_target=$(basename "$target")
-      if find "$VAULT_PATH" -name "$basename_target" -o -name "${basename_target}.md" 2>/dev/null | grep -q .; then
-        found=true
-      fi
-    fi
-
-    if [[ "$found" == false ]]; then
-      # Forward-reference story links in SDR files are expected (created at implementation time)
-      if [[ "$target" == *"/stories/"* ]]; then
-        warn "Forward-reference story link in $rel_file -> [[$target]]"
+    if [[ -z "$resolved" ]]; then
+      if [[ "$target" == *"/stories/"* || "$target" == stories/* ]]; then
+        # Expected: story files are created when the work starts.
+        info "Forward-reference story link in $rel_file -> [[$raw_target]]"
+      elif [[ "$target" =~ ^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z_][A-Za-z0-9_-]*)+$ ]]; then
+        warn "Dotted name in $rel_file -> [[$raw_target]] (probably prose, not a link)"
       else
-        issue "Broken link in $rel_file -> [[$target]]"
+        issue "Broken link in $rel_file -> [[$raw_target]]"
+      fi
+      continue
+    fi
+
+    # `#^id` points at a block, not a header.
+    if [[ -n "$anchor" && "$anchor" != *"^"* && -f "$resolved" && "$resolved" == *.md ]]; then
+      header_exists "$anchor" "$resolved"
+      if [[ $? -eq 1 ]]; then
+        issue "Anchor not found in $rel_file -> [[$raw_target]] (no header matches #$anchor)"
       fi
     fi
-  done
-done
+  done 4< "$WORK/links"
+done 3< "$WORK/markdown"
 
-LINK_ISSUES=$(cat "$ISSUES_FILE")
-if [[ "$LINK_ISSUES" == "0" ]]; then
+if [[ $((ISSUES + NOT_RUN)) -eq $BEFORE ]]; then
   echo "  All wiki links resolve."
 fi
 
@@ -109,8 +282,22 @@ fi
 section "Index-to-Disk Consistency"
 echo "Verifying every project folder appears in its tier index and vice versa..."
 
-for tier_dir in "$VAULT_PATH"/projects/*/; do
+PROJECTS_DIR="$VAULT_PATH/projects"
+if [[ ! -d "$PROJECTS_DIR" && -d "$NESTED_ROOT/projects" ]]; then
+  PROJECTS_DIR="$NESTED_ROOT/projects"
+fi
+HAVE_PROJECTS=true
+if [[ ! -d "$PROJECTS_DIR" ]]; then
+  HAVE_PROJECTS=false
+  issue "Missing folder: projects/"
+elif [[ ! -r "$PROJECTS_DIR" || ! -x "$PROJECTS_DIR" ]]; then
+  HAVE_PROJECTS=false
+  not_run "Could not read projects/"
+fi
+
+for tier_dir in "$PROJECTS_DIR"/*/; do
   [[ ! -d "$tier_dir" ]] && continue
+  tier_dir="${tier_dir%/}"
   tier=$(basename "$tier_dir")
   tier_index="$tier_dir/_index.md"
 
@@ -118,68 +305,77 @@ for tier_dir in "$VAULT_PATH"/projects/*/; do
     issue "Missing tier index: projects/$tier/_index.md"
     continue
   fi
+  if ! prose "$tier_index" > "$WORK/index"; then
+    not_run "Could not read projects/$tier/_index.md"
+    continue
+  fi
 
-  # Check: every subdirectory (project) is mentioned in the tier index
+  # Every project folder is linked from the tier index. Its name alone is not
+  # enough: `app` also appears in `app-archived`.
   for project_dir in "$tier_dir"/*/; do
     [[ ! -d "$project_dir" ]] && continue
-    project_name=$(basename "$project_dir")
-    if ! grep -q "$project_name" "$tier_index" 2>/dev/null; then
-      issue "Project folder '$tier/$project_name' exists on disk but not in $tier/_index.md"
+    project=$(basename "$project_dir")
+    matches "$WORK/index" -F \
+      -e "[[projects/$tier/$project/" -e "[[projects/$tier/$project|" \
+      -e "[[projects/$tier/$project\\|" -e "[[projects/$tier/$project]]" \
+      -e "[[$project/" -e "[[$project|" -e "[[$project\\|" -e "[[$project]]"
+    if [[ $? -eq 1 ]]; then
+      issue "Project folder '$tier/$project' exists on disk but is not linked in $tier/_index.md"
     fi
   done
 
-  # Check: every project linked in the index has a folder
-  grep -oP '\[\[projects/'"$tier"'/([^/|]+)' "$tier_index" 2>/dev/null | \
-    sed 's/.*\///' | sort -u | while read -r linked_project; do
-    if [[ ! -d "$tier_dir/$linked_project" ]]; then
-      issue "Project '$tier/$linked_project' listed in index but folder missing on disk"
+  # Every project linked in the tier index has a folder.
+  if ! PREFIX="[[projects/$tier/" awk '
+    {
+      while (start = index($0, ENVIRON["PREFIX"])) {
+        $0 = substr($0, start + length(ENVIRON["PREFIX"]))
+        name = $0
+        sub(/[]|\/#\\].*/, "", name)
+        if (name != "" && name != "_index") print name
+      }
+    }
+  ' "$WORK/index" | sort -u > "$WORK/linked"; then
+    not_run "Could not read the links in projects/$tier/_index.md"
+    continue
+  fi
+  while IFS= read -r linked; do
+    if [[ ! -e "$tier_dir/$linked" && ! -e "$tier_dir/$linked.md" ]]; then
+      issue "Project '$tier/$linked' listed in index but folder missing on disk"
     fi
-  done
+  done < "$WORK/linked"
 done
 
 echo "  Index-to-disk check complete."
 
-# --- Check 3: Bootstrap-to-Index Consistency ---
+# --- Check 3: Bootstrap Manifest Consistency ---
 section "Bootstrap Manifest Consistency"
-echo "Checking _bootstrap.md project list matches projects/_index.md..."
+echo "Checking each tier heading in the _bootstrap.md Project Manifest has a projects/<Tier>/_index.md..."
 
-# Check vault root first, then nested Claude Context/Obsidian/ location
 BOOTSTRAP=""
-for candidate in "$VAULT_PATH/_bootstrap.md" "$VAULT_PATH/Claude Context/Obsidian/_bootstrap.md"; do
+for candidate in "$VAULT_PATH/_bootstrap.md" "$NESTED_ROOT/_bootstrap.md"; do
   if [[ -f "$candidate" ]]; then
     BOOTSTRAP="$candidate"
     break
   fi
 done
 
-PROJECTS_INDEX=""
-for candidate in "$VAULT_PATH/projects/_index.md" "$VAULT_PATH/Claude Context/Obsidian/projects/_index.md"; do
-  if [[ -f "$candidate" ]]; then
-    PROJECTS_INDEX="$candidate"
-    break
-  fi
-done
-
 if [[ -z "$BOOTSTRAP" ]]; then
   issue "_bootstrap.md is missing (checked vault root and Claude Context/Obsidian/)"
-elif [[ -z "$PROJECTS_INDEX" ]]; then
-  issue "projects/_index.md is missing (checked vault root and Claude Context/Obsidian/)"
+elif ! awk '
+    /^## / { manifest = /^## Project Manifest/; next }
+    manifest && /^### / { sub(/^### +/, ""); sub(/[[:space:]]+$/, ""); print }
+  ' "$BOOTSTRAP" > "$WORK/tiers" 2>/dev/null; then
+  not_run "Could not read _bootstrap.md"
 else
-  # Extract project names from bootstrap table rows (lines starting with |)
-  # Bold project names appear as **Name** in the first column of data rows
-  # Match against both display names and folder names in projects/_index.md
-  grep '^|' "$BOOTSTRAP" | grep -oP '\*\*([^*]+)\*\*' | sed 's/\*\*//g' | sort -u | while read -r proj; do
-    [[ -z "$proj" ]] && continue
-    # Skip table header bold text
-    [[ "$proj" == "Project" || "$proj" == "Phase" || "$proj" == "Next Action" ]] && continue
-    # Normalize: lowercase, replace spaces and / with hyphens for folder-name matching
-    normalized=$(echo "$proj" | tr '[:upper:]' '[:lower:]' | sed 's|[/ ]|-|g')
-    if ! grep -qi "$proj" "$PROJECTS_INDEX" 2>/dev/null && \
-       ! grep -qi "$normalized" "$PROJECTS_INDEX" 2>/dev/null; then
-      warn "Project '$proj' in _bootstrap.md but not found in projects/_index.md"
+  while IFS= read -r tier; do
+    [[ -z "$tier" ]] && continue
+    # "### Work (client projects)" may name the folder Work.
+    bare=$(printf '%s\n' "$tier" | sed 's/[[:space:]]*(.*//')
+    if [[ ! -f "$PROJECTS_DIR/$tier/_index.md" &&
+          ( -z "$bare" || ! -f "$PROJECTS_DIR/$bare/_index.md" ) ]]; then
+      warn "Tier '$tier' in _bootstrap.md but projects/$tier/_index.md is missing"
     fi
-  done
-
+  done < "$WORK/tiers"
   echo "  Bootstrap consistency check complete."
 fi
 
@@ -187,48 +383,44 @@ fi
 section "Stale Research Inbox References"
 echo "Scanning project files for references to research/inbox/..."
 
-STALE_BEFORE=$(cat "$ISSUES_FILE")
-find "$VAULT_PATH" -name "*.md" -not -path "*/.smart-env/*" -print0 | while IFS= read -r -d '' mdfile; do
-  rel_file="${mdfile#$VAULT_PATH/}"
-  # Skip research workflow docs, session logs, and readmes (all legitimate mentions)
+BEFORE=$((ISSUES + NOT_RUN))
+while IFS= read -r -d '' mdfile <&3; do
+  rel_file="${mdfile#"$VAULT_PATH"/}"
+  # Workflow docs and session logs mention the inbox legitimately.
   [[ "$rel_file" == "research/_index.md" ]] && continue
   [[ "$rel_file" == "research/readme.md" ]] && continue
   [[ "$rel_file" == *"/sessions/"* ]] && continue
 
   # Only flag wiki-link syntax [[research/inbox/...]], not prose mentions
-  if grep -q '\[\[research/inbox/' "$mdfile" 2>/dev/null; then
-    lines=$(grep -n '\[\[research/inbox/' "$mdfile" 2>/dev/null | head -3)
+  if matches "$mdfile" -F -e '[[research/inbox/'; then
     issue "Stale inbox wiki link in $rel_file"
-    echo "         $lines"
+    grep -n -F -m 3 -e '[[research/inbox/' "$mdfile" | sed 's/^/         /'
   fi
-done
+done 3< "$WORK/markdown"
 
-STALE_AFTER=$(cat "$ISSUES_FILE")
-if [[ "$STALE_BEFORE" == "$STALE_AFTER" ]]; then
+if [[ $((ISSUES + NOT_RUN)) -eq $BEFORE ]]; then
   echo "  No stale inbox references found."
 fi
 
 # --- Check 5: Frontmatter Field Presence ---
 section "Frontmatter Validation"
 
-# 5a: Status files need last-updated
 echo "Checking status.md files for last-updated frontmatter..."
-find "$VAULT_PATH/projects" -name "status.md" -print0 | while IFS= read -r -d '' status_file; do
-  rel_file="${status_file#$VAULT_PATH/}"
-  if ! head -20 "$status_file" | grep -q 'last-updated\|updated:' 2>/dev/null; then
-    issue "Missing last-updated in $rel_file"
-  fi
-done
+if [[ "$HAVE_PROJECTS" == true ]]; then
+  list_files "$WORK/status" "$PROJECTS_DIR" -name "status.md" -not -path "*/_archived/*"
+  while IFS= read -r -d '' status_file <&3; do
+    has_field "$status_file" '(last-)?updated:'
+    [[ $? -eq 1 ]] && issue "Missing last-updated in ${status_file#"$VAULT_PATH"/}"
+  done 3< "$WORK/status"
+fi
 
-# 5b: Processed research notes need projects: field
 echo "Checking processed research notes for projects: frontmatter..."
 if [[ -d "$VAULT_PATH/research/processed" ]]; then
-  find "$VAULT_PATH/research/processed" -name "*.md" -print0 | while IFS= read -r -d '' research_file; do
-    rel_file="${research_file#$VAULT_PATH/}"
-    if ! head -20 "$research_file" | grep -q '^projects:' 2>/dev/null; then
-      issue "Missing projects: field in $rel_file"
-    fi
-  done
+  list_files "$WORK/research" "$VAULT_PATH/research/processed" -name "*.md"
+  while IFS= read -r -d '' research_file <&3; do
+    has_field "$research_file" '^projects:'
+    [[ $? -eq 1 ]] && issue "Missing projects: field in ${research_file#"$VAULT_PATH"/}"
+  done 3< "$WORK/research"
 fi
 
 echo "  Frontmatter validation complete."
@@ -237,7 +429,6 @@ echo "  Frontmatter validation complete."
 section "Required Structural Files"
 echo "Verifying critical vault files exist..."
 
-NESTED_ROOT="$VAULT_PATH/Claude Context/Obsidian"
 for required_file in \
   "_bootstrap.md" \
   "_index.md" \
@@ -252,40 +443,46 @@ for required_file in \
   fi
 done
 
-# Check each project has _index.md and status.md
-find "$VAULT_PATH/projects" -mindepth 2 -maxdepth 2 -type d -print0 | while IFS= read -r -d '' project_dir; do
-  proj_rel="${project_dir#$VAULT_PATH/}"
-  [[ ! -f "$project_dir/_index.md" ]] && issue "Missing _index.md in $proj_rel"
-  [[ ! -f "$project_dir/status.md" ]] && issue "Missing status.md in $proj_rel"
-done
+if [[ "$HAVE_PROJECTS" == true ]]; then
+  # Each project has _index.md and status.md. A project whose _index.md says
+  # `status: parked` has no active work, so it needs no status.md.
+  list_files "$WORK/projects" "$PROJECTS_DIR" -mindepth 2 -maxdepth 2 -type d \
+    -not -name "_archived" -not -path "*/_archived/*"
+  while IFS= read -r -d '' project_dir <&3; do
+    proj_rel="${project_dir#"$VAULT_PATH"/}"
+    if [[ ! -f "$project_dir/_index.md" ]]; then
+      issue "Missing _index.md in $proj_rel"
+      [[ ! -f "$project_dir/status.md" ]] && issue "Missing status.md in $proj_rel"
+    elif [[ ! -f "$project_dir/status.md" ]]; then
+      has_field "$project_dir/_index.md" '^status:[[:space:]]*parked[[:space:]]*$'
+      [[ $? -eq 1 ]] && issue "Missing status.md in $proj_rel"
+    fi
+  done 3< "$WORK/projects"
 
-# Check for index.md (without underscore) naming drift in project directories
-echo "Checking for index.md naming drift (should be _index.md)..."
-find "$VAULT_PATH/projects" -mindepth 2 -maxdepth 3 -name "index.md" -print0 2>/dev/null | while IFS= read -r -d '' drift_file; do
-  rel_file="${drift_file#$VAULT_PATH/}"
-  warn "Naming convention: '$rel_file' should be renamed to '_index.md' (underscore prefix required)"
-done
+  echo "Checking for index.md naming drift (should be _index.md)..."
+  list_files "$WORK/drift" "$PROJECTS_DIR" -mindepth 2 -maxdepth 3 -name "index.md"
+  while IFS= read -r -d '' drift_file <&3; do
+    warn "Naming convention: '${drift_file#"$VAULT_PATH"/}' should be renamed to '_index.md' (underscore prefix required)"
+  done 3< "$WORK/drift"
+fi
 
 echo "  Structural file check complete."
 
 # --- Summary ---
 section "Summary"
-FINAL_ISSUES=$(cat "$ISSUES_FILE")
-FINAL_WARNINGS=$(cat "$WARNINGS_FILE")
-echo "  Issues:   $FINAL_ISSUES"
-echo "  Warnings: $FINAL_WARNINGS"
+echo "  Issues:   $ISSUES"
+echo "  Warnings: $WARNINGS"
+echo ""
 
-if [[ "$FINAL_ISSUES" -gt 0 ]]; then
-  echo ""
-  echo "RESULT: FAIL — $FINAL_ISSUES issue(s) found."
+if [[ $NOT_RUN -gt 0 ]]; then
+  echo "RESULT: INCOMPLETE — $NOT_RUN item(s) could not be checked, $ISSUES issue(s) found in the rest."
+  exit 2
+elif [[ $ISSUES -gt 0 ]]; then
+  echo "RESULT: FAIL — $ISSUES issue(s) found."
   exit 1
+elif [[ $WARNINGS -gt 0 ]]; then
+  echo "RESULT: PASS with $WARNINGS warning(s)."
 else
-  if [[ "$FINAL_WARNINGS" -gt 0 ]]; then
-    echo ""
-    echo "RESULT: PASS with $FINAL_WARNINGS warning(s)."
-  else
-    echo ""
-    echo "RESULT: PASS — vault is clean."
-  fi
-  exit 0
+  echo "RESULT: PASS — vault is clean."
 fi
+exit 0

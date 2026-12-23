@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -81,7 +83,7 @@ class TestBug1DynamicTierDetection:
         """Verify the hardcoded tier loop is gone from the script."""
         script_content = AUDIT_SCRIPT.read_text(encoding="utf-8")
         assert "for tier in Personal Volcanix Claude" not in script_content
-        assert 'for tier_dir in "$VAULT_PATH"/projects/*/' in script_content
+        assert 'for tier_dir in "$PROJECTS_DIR"/*/' in script_content
 
 
 class TestBug2NestedPathFallback:
@@ -153,3 +155,167 @@ class TestBug3IndexNamingDrift:
 
         result = _run_audit(vault)
         assert "Naming convention" not in result.stdout
+
+
+def _add_project(vault: Path, tier: str, name: str, index_line: str) -> Path:
+    project = vault / "projects" / tier / name
+    project.mkdir(parents=True)
+    (project / "_index.md").write_text(f"# {name}\n")
+    (project / "status.md").write_text("---\nlast-updated: 2026-01-01\n---\n")
+    with (vault / "projects" / tier / "_index.md").open("a") as index:
+        index.write(index_line + "\n")
+    return project
+
+
+class TestChecksFindProblems:
+    """Issue #18: with BSD grep these checks reported nothing."""
+
+    def test_clean_vault_passes(self, vault: Path) -> None:
+        _add_project(vault, "Work", "app", "- [[projects/Work/app/_index|App]]")
+        result = _run_audit(vault)
+        assert result.returncode == 0, result.stdout
+        assert "RESULT: PASS" in result.stdout
+        assert result.stderr == ""
+
+    @pytest.mark.parametrize(
+        ("text", "issue"),
+        [
+            ("[[no-such-note]]", "Broken link in note.md -> [[no-such-note]]"),
+            ("| [[no-such-note\\|x]] |", "Broken link in note.md -> [[no-such-note]]"),
+            ("a [[_index]] b [[no-such-note]]", "Broken link in note.md -> [[no-such-note]]"),
+            ("[[code/_index#Nope]]", "Anchor not found in note.md"),
+            ("[[research/inbox/_index]]", "Stale inbox wiki link in note.md"),
+        ],
+    )
+    def test_bad_link_fails(self, vault: Path, text: str, issue: str) -> None:
+        (vault / "note.md").write_text(text + "\n")
+        result = _run_audit(vault)
+        assert result.returncode == 1
+        assert issue in result.stdout
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "[[code/_index#code]] and [[code/_index#Vault#Code]]",
+            "| [[code/_index\\|Code]] |",
+            "`[[not-a-link]]`",
+            "```bash\n[[ -d $X ]]\n```",
+            "<!-- [[not-a-link]]\n[[nor-this]] -->",
+            "[[projects/Work/app/stories/S1-later]]",
+            "[[code/_index#^block]]",
+        ],
+    )
+    def test_good_link_passes(self, vault: Path, text: str) -> None:
+        (vault / "note.md").write_text(text + "\n")
+        result = _run_audit(vault)
+        assert result.returncode == 0, result.stdout
+
+    def test_name_inside_another_name_is_not_listed(self, vault: Path) -> None:
+        _add_project(vault, "Work", "app", "")
+        _add_project(vault, "Work", "app-archived", "- [[projects/Work/app-archived/_index|Old]]")
+        result = _run_audit(vault)
+        assert result.returncode == 1
+        assert "Project folder 'Work/app' exists on disk but is not linked" in result.stdout
+        assert "Issues:   1\n" in result.stdout
+
+    def test_listed_project_without_folder(self, vault: Path) -> None:
+        _add_project(vault, "Work", "app", "- [[projects/Work/app/_index]] [[projects/Work/gone]]")
+        result = _run_audit(vault)
+        assert result.returncode == 1
+        assert "Project 'Work/gone' listed in index but folder missing" in result.stdout
+
+    def test_bootstrap_tier_without_index_warns(self, vault: Path) -> None:
+        _add_project(vault, "Work", "app", "- [[projects/Work/app/_index]]")
+        (vault / "_bootstrap.md").write_text(
+            "# B\n## Project Manifest\n### Work (clients)\n### Gone\n## Other\n### Not a tier\n"
+        )
+        result = _run_audit(vault)
+        assert "Tier 'Gone'" in result.stdout
+        assert "Warnings: 1\n" in result.stdout
+
+    def test_new_workspace_passes(self, tmp_path: Path, content_root: Path) -> None:
+        from open_workspace_builder.config import Config
+        from open_workspace_builder.engine.builder import WorkspaceBuilder
+
+        WorkspaceBuilder(Config(), content_root).build(tmp_path / "ws")
+        result = _run_audit(tmp_path / "ws" / "Obsidian")
+        assert result.returncode == 0, result.stdout
+
+
+class TestAuditThatCannotRun:
+    """Issue #18: an audit that could not run printed RESULT: PASS."""
+
+    @staticmethod
+    def _run(vault: Path, **env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(AUDIT_SCRIPT), str(vault)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={**os.environ, **env},
+        )
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root can write anywhere")
+    def test_unwritable_temp_folder(self, vault: Path, tmp_path: Path) -> None:
+        locked = tmp_path / "locked"
+        locked.mkdir(mode=0o500)
+        result = self._run(vault, TMPDIR=str(locked))
+        assert result.returncode == 2
+        assert "PASS" not in result.stdout
+        assert f"Cannot create a temporary folder in {locked}" in result.stdout
+
+    def test_missing_temp_folder(self, vault: Path, tmp_path: Path) -> None:
+        result = self._run(vault, TMPDIR=str(tmp_path / "none"))
+        assert result.returncode == 2
+        assert "PASS" not in result.stdout
+
+    def test_temp_files_go_under_tmpdir_and_are_removed(self, vault: Path, tmp_path: Path) -> None:
+        temp = tmp_path / "temp"
+        temp.mkdir()
+        log = tmp_path / "log"
+        tools = tmp_path / "tools"
+        tools.mkdir()
+        real = shutil.which("mktemp")
+        (tools / "mktemp").write_text(f'#!/bin/sh\n{real} "$@" | tee "{log}"\n')
+        (tools / "mktemp").chmod(0o755)
+        result = self._run(vault, TMPDIR=str(temp), PATH=f"{tools}:{os.environ['PATH']}")
+        assert result.returncode == 0, result.stdout
+        assert Path(log.read_text().strip()).parent == temp
+        assert list(temp.iterdir()) == []
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root can read anything")
+    @pytest.mark.parametrize("name", ["code/_index.md", "code", "projects", "_bootstrap.md"])
+    def test_unreadable_path(self, vault: Path, name: str) -> None:
+        path = vault / name
+        mode = path.stat().st_mode
+        path.chmod(0)
+        try:
+            result = _run_audit(vault)
+        finally:
+            path.chmod(mode)
+        assert result.returncode == 2, result.stdout
+        assert "RESULT: INCOMPLETE" in result.stdout
+
+    @pytest.mark.parametrize("tool", ["awk", "find", "grep", "sed", "sort"])
+    def test_failing_tool(self, vault: Path, tmp_path: Path, tool: str) -> None:
+        _add_project(vault, "Work", "app", "- [[projects/Work/app/_index]] [[elsewhere]]")
+        tools = tmp_path / "tools"
+        tools.mkdir()
+        (tools / tool).write_text("#!/bin/sh\nexit 2\n")
+        (tools / tool).chmod(0o755)
+        result = self._run(vault, PATH=f"{tools}:{os.environ['PATH']}")
+        assert result.returncode == 2, result.stdout
+        assert "PASS" not in result.stdout
+
+    def test_vault_without_notes(self, tmp_path: Path) -> None:
+        result = _run_audit(tmp_path)
+        assert result.returncode == 2
+        assert "nothing to audit" in result.stdout
+
+    def test_no_gnu_only_grep(self) -> None:
+        code = [
+            line
+            for line in AUDIT_SCRIPT.read_text(encoding="utf-8").splitlines()
+            if not line.lstrip().startswith("#")
+        ]
+        assert not any("grep -P" in line or "grep -oP" in line for line in code)
