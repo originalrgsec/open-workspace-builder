@@ -345,7 +345,24 @@ def test_giving_up_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
 
 DL = f"curl {URL} -o x\n"
 LONG = "a " * 2_500
+JS_DRAW = (
+    "import {{ spawnSync }} from 'node:child_process';\n"
+    "function draw(svgs) {{\n  const files = svgs.map(s => s);\n"
+    "  spawnSync(process.execPath, [{args}]);\n}}\n"
+    f"draw([Buffer.from('{B64}', 'base64')]);\n"
+)
+RUN_ARG = f"{PY}x = base64.b64decode('{B64}')\nsubprocess.run([sys.executable, {{args}}])\n"
+JS_WORDS = f"const f = Buffer.from('{B64}', 'base64');\nconst CODE = {{code}};\neval(CODE);\n"
 VARIATIONS = [
+    ("a.js", JS_WORDS.format(code='"eval(String(f))"')),
+    ("a.js", JS_WORDS.format(code="String(f) + 'x'")),
+    ("a.js", JS_DRAW.format(args="'-e', ...files")),
+    ("a.js", JS_DRAW.format(args="'-e', files, OTHER")),
+    ("a.js", JS_DRAW.format(args="'-e', 'eval(process.argv[1])', ...files")),
+    ("a.py", RUN_ARG.format(args="'-c', x")),
+    ("a.py", RUN_ARG.format(args="'-c', 'a, b' + x")),
+    ("a.py", RUN_ARG.format(args="'-c', 'exec(sys.argv[1])', x")),
+    ("a.py", RUN_ARG.format(args="'-c', '$0', x")),
     ("a.py", f"{NET}urlretrieve('{URL}', 'x.sh')\ncmd = ['sh', 'x.sh']\nsubprocess.run(cmd)\n"),
     ("a.py", f"{NET}urlretrieve('{URL}', 'x.sh')\ncmd = 'sh x.sh'\nos.system(cmd)\n"),
     (
@@ -374,6 +391,9 @@ VARIATIONS = [
     ("a.sh", f"curl {URL} -o $T/x\n./x\n"),
 ]
 STILL_HARMLESS = [
+    ("a.js", JS_WORDS.format(code="\"print(f, {a: 1}).to(f + '.png')\"")),
+    ("a.js", JS_DRAW.format(args="'-e', SHARP, ...files")),
+    ("a.js", JS_DRAW.format(args="'-e', 'console.log(1, 2)', ...files")),
     ("a.py", f"{NET}urlretrieve('{URL}', '/tmp/cache/setup.py')\nos.system('python ./setup.py')\n"),
     ("a.sh", f"curl {URL} -o /tmp/cache/setup.py\npython ./setup.py\n"),
     ("a.sh", f"{DL}for f in x; do cat $f; done\nfor f in y; do sh $f; done\n"),

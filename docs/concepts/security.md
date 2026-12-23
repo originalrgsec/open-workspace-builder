@@ -56,6 +56,7 @@ What the scanner does not do:
 - It does not follow a loop over a file pattern, a command built by appending to a list, or a download made through an object it does not know, such as a session that is passed to a function.
 - It gives up on a script that is too long or too complex, for example one with a command line of more than 4,000 characters next to a download. It reports that, and the scan is incomplete.
 - It does not look inside a downloaded archive, or connect `git clone` or `tar` with a later command.
+- It does not connect a downloaded program that is copied into a folder on the `PATH` with a later command that starts it by name alone.
 - A download that is run is a finding even when the script verifies a checksum first, because the script's author also chose the checksum.
 - Patterns recognize known shapes. A determined author can write around them. A clean result is not proof that a skill is safe.
 

@@ -54,6 +54,16 @@ Without `layers` it follows the configuration; before, it always ran 1 and 2. La
 now really runs, after the cost confirmation. If it cannot run, the result is an error
 with `incomplete` true and the reason in `layer3_not_run`.
 
+### Behavior changed: bundled `dependency-gate.py`
+
+It blocks more commands; see the release notes. `PackageSpec` has a new field `channels`,
+empty by default, and `Inspection` has one too. `ALLOWED_CONDA_CHANNELS` is a new list.
+Hook input that is not a JSON object is denied.
+
+### Behavior changed: `owb init` writes no `uv.toml`
+
+An existing file is left alone.
+
 ### Added: names of files that were not opened
 
 `ScanReport.out_of_scope_files`, and `out_of_scope_files` in the JSON report and the MCP

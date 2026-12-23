@@ -474,6 +474,10 @@ class TestEccUpdate(_UpdateCase):
         text = f"{_MODEL}security:\n  trusted_upstream_urls: []\n"
         assert self._update(tmp_path, text, url=_TRUSTED_ECC)[1] == 2
 
+    def test_empty_trust_key_withdraws_trust(self, tmp_path: Path) -> None:
+        text = f"{_MODEL}security:\n  trusted_upstream_urls:\n"
+        assert self._update(tmp_path, text, url=_TRUSTED_ECC)[1] == 2
+
     def test_config_cannot_add_trust(self, tmp_path: Path) -> None:
         text = f"{_MODEL}security:\n  trusted_upstream_urls: ['{_OTHER_ECC}']\n"
         assert self._update(tmp_path, text)[1] == 2

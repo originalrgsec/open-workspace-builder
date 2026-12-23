@@ -134,6 +134,13 @@ _RUNS_A_FILE = re.compile(
     r",\s{0,4}[rf]?[\"'][^-\"'][^\"'\n]{0,200}[\"']|\s[\w./-]{1,100}\.\w{1,4}\b"
 )
 _CODE_OPTION = re.compile(r"[\"'\s]-(?:c|e)[\"'\s]")
+_OWN_CODE_OPTION = re.compile(r"([\"'])-(?:c|e)\1\s{0,20},")
+# One string with no value filled in. The names in it are words, not variables.
+_PLAIN_STRING = re.compile(r"""\s{0,20}(["'])(?:(?!\1)[^\\\n$#]|\\.)*\1\s{0,20};?\s{0,20}""")
+# Code that may run its own arguments, such as "eval" or a shell's "$1".
+_RUNS_ARGUMENTS = re.compile(
+    r"(?<![.\w])(?:eval|exec|Function|system)\b|\$[\d@*]|\|\s{0,4}(?:ba|z)?sh\b"
+)
 _RENAMED = re.compile(r"\bimport\s[^\n;]{0,200}?\bsubprocess\s{1,4}as\s{1,4}([A-Za-z_]\w{0,60})")
 _IMPORTS_RUN = re.compile(r"\bfrom\s{1,4}subprocess\s{1,4}import\b")
 
@@ -273,6 +280,7 @@ class Script:
         self.calls = self._find_calls()
         self._call_starts = [c.start for c in self.calls]
         self._data: dict[int, int] = {}
+        self._runs_arguments: bool | None = None  # not looked at yet
         self.sinks = self._find_sinks()
 
     # ── Reading the text ────────────────────────────────────────────────
@@ -644,6 +652,35 @@ class Script:
             is not None
         )
 
+    def _is_argument_of_code(self, start: int, position: int) -> bool:
+        """True for ``x`` in ``["-e", CODE, x]``, when nothing here runs its arguments."""
+        shown = self.text[start : min(position, start + _MAX_SHOWN)]
+        self.spend(1 + len(shown) // 10)
+        option = _OWN_CODE_OPTION.search(shown)
+        if option is None or len(shown) < position - start:
+            return False
+        depth, quote, skip = 0, "", False
+        for char in shown[option.end() :]:
+            if skip:
+                skip = False
+            elif char == "\\":
+                skip = True
+            elif quote:
+                quote = "" if char == quote else quote
+            elif char in "\"'`":
+                quote = char
+            elif char in "([{":
+                depth += 1
+            elif char in ")]}":
+                depth -= 1
+                if depth < 0:
+                    return False
+            elif char == "," and depth == 0:
+                if self._runs_arguments is None:
+                    self._runs_arguments = _RUNS_ARGUMENTS.search(self.text) is not None
+                return not self._runs_arguments
+        return False
+
     def executed(self, sink: Sink, position: int, downloaded: bool = False) -> bool:
         """True if the sink runs this value, and does not only hand it over."""
         if sink.feeds:
@@ -653,6 +690,8 @@ class Script:
             return True
         if self._first(sink.start, position):
             return True
+        if self._is_argument_of_code(sink.start, position):
+            return False
         if self._is_data(sink.start, position):
             return sink.interpreter and self._reads_code(sink.start, sink.end)
         if downloaded or self.text[sink.start : sink.start + 20].lstrip().startswith("["):
@@ -711,6 +750,11 @@ class Taint:
         script.spend()
         if self._origin_in(start, end) is not None:
             return True
+        script.spend((end - start) // 50)
+        if _PLAIN_STRING.fullmatch(script.text, start, end) and not _RUNS_ARGUMENTS.search(
+            script.text, start, end
+        ):
+            return False
         leading = _LEADING.match(script.text, start, end)
         if leading and self._named(leading.group(1), leading.start(1)):
             return True

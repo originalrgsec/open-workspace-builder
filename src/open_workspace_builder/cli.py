@@ -461,7 +461,7 @@ def update(ctx: click.Context, accept_all: bool, dry_run: bool) -> None:
 
     config = load_config(cli_name=ctx.obj["cli_name"])
     # The config can take trust away. It cannot add a source that skips layers.
-    configured = config.security.trusted_upstream_urls
+    configured = config.security.trusted_upstream_urls or ()  # an empty key gives None
     trusted_urls = tuple(u for u in SecurityConfig().trusted_upstream_urls if u in configured)
     scanner = None
     if is_trusted_upstream(vendor_dir, trusted_urls):

@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.21.0] - 2026-12-23
+
+**If you use the dependency-gate hook, copy the new version over your installed
+one.** Upgrading the package does not change an installed copy. Keep your own
+entries in the allowlists.
+
+### Added
+
+- **Dependency gate: `conda` and `mamba` packages are checked** for license and
+  age. A channel that is not in the new `ALLOWED_CONDA_CHANNELS` is blocked.
+- **Dependency gate: more ways into a skill folder are blocked:** `degit`, `hg`,
+  `svn`, `git pull` and downloads piped into a file, also when the path is built
+  from variables or a loop.
+- **Dependency gate: downloads that are sourced as a script, and package names
+  that come from `xargs`, are blocked.**
+- **Scanner: a script is followed across lines.** It reports downloaded or decoded
+  content that runs on a later line, through a helper function, or as input to a
+  shell.
+- **Scanner: scripts without an extension or `#!` line are scanned** when they are
+  executable or sit in `scripts/`, `hooks/` or `bin/`. Other text files that were
+  not opened are named in the output.
+
+### Changed
+
+- **Scanner: a scan that could not run Layer 3 counts as incomplete** if you chose
+  that layer or configured a model for it. `owb security scan`, `owb migrate`,
+  `owb update` and `owb ecc update` then exit 1. Without a model, Layers 1 and 2
+  run as before.
+- **Scanner: `owb update` and `owb ecc update` run the layers you configured.** They
+  always stopped at Layer 2 or 1. The trusted Everything Claude Code repository
+  still gets Layer 1 only, and the output says so.
+- Scanner: a script that is too large or too complex to follow counts as incomplete.
+- The MCP scan tool runs Layer 3 when it is configured, after the caller confirms
+  the cost.
+- **`owb init` no longer writes `uv.toml`** at the workspace root. It made
+  `uv sync --locked` fail in projects below it. An existing file is left alone.
+- **`vault-audit`, `vault-pii-audit` and `oss-health-check` fail when they could not
+  check everything.** They could report success before.
+- Dependency gate: hook input that cannot be read is blocked, and a registry reply
+  is limited to 150 MB.
+- Dependencies, GitHub Actions and pre-commit hooks are up to date.
+
+### Fixed
+
+- **The package contains every bundled skill file** (#19). Some scripts and data
+  files were missing.
+- **`vault-audit` works on macOS** (#18). It also follows symbolic links and
+  compares the projects in `_bootstrap.md` with the folders.
+- Dependency gate: `pnpm dlx -p <package> <command>` is no longer blocked by
+  mistake, and `bunx -c` no longer passes unchecked.
+- Dependency gate: the 50-second limit covers the whole run on Windows too.
+
 ## [1.20.1] - 2026-12-23
 
 Corrects bundled guidance and the README. No code changed; the dependency-gate

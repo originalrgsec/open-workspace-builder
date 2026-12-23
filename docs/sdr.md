@@ -947,6 +947,13 @@ The number 36 was used in May for the cross-account work above.
 - Security advisory: GHSA-w4hw-f65f-h832 covers folder scans in v1.18.5 and earlier.
 - The website is now checked after each deployment: every published page must match the build.
 
+### Sprint 37 (December 2026): Follow-ups to the Skill Supply-Chain Work
+
+- Stories: OWB-S162 to OWB-S166, and issues #18 and #19.
+- Goal: Close the limits that v1.20.0 documented in the scanner and the dependency gate, and make the bundled checks fail when they could not run.
+- Version: v1.21.0.
+- `release-dry-run` and `artifact-round-trip` are required checks on `main`.
+
 ## Open Questions
 
 1. Should the CLI use `click` or `argparse`? Click provides a cleaner subcommand model but adds a dependency. Argparse is stdlib but verbose for this many subcommands. Recommendation: click.
