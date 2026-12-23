@@ -1,0 +1,38 @@
+# Weekly grouped update PRs with a 7-day cooldown that mirrors the uv
+# `exclude-newer = "7 days"` supply-chain quarantine. Security updates are
+# exempt from the cooldown. No auto-merge: every PR goes through CI and review.
+version: 2
+updates:
+
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      python-dependencies:
+        patterns: ["*"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: "pre-commit"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      pre-commit-hooks:
+        patterns: ["*"]
