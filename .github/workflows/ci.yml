@@ -148,6 +148,8 @@ jobs:
     # is too late to learn that they are broken.
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      files: ${{ steps.sums.outputs.files }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1 as of 2026-12-23
 
@@ -181,16 +183,38 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Download it again
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2 as of 2026-12-23
-        with:
-          name: dry-run-dist-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/round-trip
-
-      - name: Compare the two copies
+      - name: Record what was uploaded
+        id: sums
         run: |
-          ls "$RUNNER_TEMP"/round-trip/*.whl "$RUNNER_TEMP"/round-trip/*.tar.gz
-          diff -r dist "$RUNNER_TEMP/round-trip"
+          cd dist
+          {
+            echo "files<<END_OF_SUMS"
+            sha256sum -- *
+            echo "END_OF_SUMS"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build site
         run: uv run --locked --python 3.12 --only-group docs mkdocs build --strict
+
+  artifact-round-trip:
+    # release.yml uploads the package in one job and downloads it in another.
+    # Do the same here, so that a broken artifact action shows up before a tag.
+    needs: release-dry-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Download the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2 as of 2026-12-23
+        with:
+          name: dry-run-dist-${{ github.run_attempt }}
+          path: dist/
+
+      - name: Compare it with what was uploaded
+        env:
+          EXPECTED: ${{ needs.release-dry-run.outputs.files }}
+        run: |
+          cd dist
+          ls -- *.whl *.tar.gz
+          test -n "$EXPECTED"
+          diff <(printf '%s\n' "$EXPECTED") <(sha256sum -- *)
