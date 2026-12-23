@@ -284,8 +284,10 @@ def test_xargs_arguments_of_a_tool_are_not_packages() -> None:
         ("/opt/conda/bin/conda install -c conda-forge x", [("x", None, ("conda-forge",))]),
         ("conda install --channel=a -c b x", [("x", None, ("a", "b"))]),
         ("conda install a::x", [("x", None, ("a",))]),
-        ("conda install -c a/label/dev x", [("x", None, ("a",))]),
-        ("conda install -c defaults x", [("x", None, ("main",))]),
+        ("conda install -c a/label/dev x", [("x", None, ("a/label/dev",))]),
+        ("conda install -c defaults/linux-64 x", [("x", None, ("defaults",))]),
+        ("micromamba install -r /opt/mm x", [("x", None, ())]),
+        ("conda install -c ./local x", [("x", None, ())]),
         ("conda create -n env python=3.12 x==1.2", [("x", "1.2", ())]),
         ("conda create --name env x=1.2", [("x", "1.2.*", ())]),
         ("conda install x=1.2.3=py312_0", [("x", "1.2.3", ())]),
@@ -562,3 +564,198 @@ def test_hook_works_alone_without_an_alarm_signal(mode: str) -> None:
     assert time.monotonic() - start < 10
     reason = json.loads(result.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
     assert ("not finished after 1 seconds" if mode == "endless" else "agent skills") in reason
+
+
+# --- Review of S163 ---
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "for d in ~/.claude/skills/*; do git -C $d pull; done",
+        'for d in ~/.claude/skills/*/; do (cd "$d" && git pull); done',
+        "for d in /tmp/a ~/.claude/skills/a; do git -C ${d} pull; done",
+        "for s in a b; do git -C ~/.claude/skills/$s pull; done",
+        "for n in skills; do git -C ~/.claude/$n/a pull; done",
+        "git -C ~/.claude/skills/$S pull",
+        "git -C ~/.claude/skills/$(ls) pull",
+        "cd ~/.claude/skills/$S && git pull",
+        "D=~/.claude/skills/a; git -C $D pull",
+        "export D=$HOME/.claude/skills; cd $D/a && git pull",
+        "hg -R ~/.claude/skills/$S pull",
+        "svn up ~/.claude/skills/$S",
+        "curl -o ~/.claude/skills/$S/SKILL.md https://files.example.invalid/a",
+        "GIT_DIR=~/.claude/skills/x/.git git pull",
+        "GIT_WORK_TREE=~/.claude/skills/x git pull",
+        "env GIT_DIR=$HOME/.claude/skills/x/.git git pull",
+        "export GIT_DIR=~/.claude/skills/x/.git; git pull",
+        "git --git-dir ~/.claude/skills/$S/.git pull",
+        "env -C ~/.claude/skills/a git pull",
+        "env --chdir=$HOME/.claude/skills/a git pull",
+        "sudo -D ~/.claude/skills/a git pull",
+        "sudo --chdir ~/.claude/skills git clone https://github.com/a/b",
+        "env -C ~/.claude skills=1 env -C skills/a git pull",
+        "uv run --directory ~/.claude/skills/a git pull",
+        "uv --directory ~/.claude/skills/a run git pull",
+        "cd ~/.claude/skills/a; bash -c 'cd /tmp'; git pull",
+    ],
+)
+def test_skill_folder_reached_another_way_is_denied(command: str) -> None:
+    denials = _look(command).denials
+    assert len(denials) == 1 and "skill folder" in denials[0]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "for d in ~/src/*; do git -C $d pull; done",
+        "for d in ~/.claude/skills/*; do git -C $d status; done; git pull",
+        "for d in ~/.claude/skills/*; do cp -r $d /tmp/backup/; done",
+        "for d in ~/.claude/skills/*; do cp $d/SKILL.md $d/SKILL.md.bak; done",
+        "git -C $D pull",
+        'cd "$X" && git pull',
+        "D=~/.claude/skills/a; D=/tmp/a; git -C $D pull",
+        "GIT_DIR=~/.claude/skills/x/.git git status; git pull",
+        "GIT_DIR=/tmp/x/.git git pull",
+        "env -C ~/.claude/skills/a git status; git pull",
+        "sudo -D /tmp git pull",
+        "uv run --directory ~/.claude/skills/a pytest; git pull",
+        "bash -c 'cd ~/.claude/skills/a && git status'; git pull",
+        "npm --prefix ~/.claude/skills/a run build; git pull",
+    ],
+)
+def test_other_folders_reached_another_way_pass(command: str) -> None:
+    assert _look(command).denials == []
+
+
+def test_a_loop_value_is_not_a_known_requirement_file(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("a\n")
+    found = _look("for f in a.txt b.txt; do pip install -r $f; done", str(tmp_path))
+    assert "cannot be read" in found.denials[0] and found.packages == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat f | xargs -n1 sh -c 'pip install \"$1\"' sh",
+        "cat f | xargs sh -c 'pip install \"$@\"' sh",
+        "cat f | xargs bash -c 'npm install $*' _",
+        "cat f | xargs -n1 sh -c 'pip install $0'",
+        "cat f | xargs -n1 bash -c 'pip install ${1%/}==1.0' _",
+        "cat f | xargs -I{} sh -c 'uv add $1' sh {}",
+        'cat f | xargs sh -c \'for p in "$@"; do pip install "$p"; done\' sh',
+        "cat f | xargs -n1 sudo sh -c 'conda install $1' sh",
+    ],
+)
+def test_names_from_xargs_in_a_script_are_denied(command: str) -> None:
+    denials = _look(command).denials
+    assert len(denials) == 1 and "xargs" in denials[0]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls | xargs -n1 sh -c 'cd \"$1\" && npm install' sh",
+        'ls | xargs sh -c \'grep -n "pip install" "$@"\' sh',
+        "ls | xargs -n1 sh -c 'pip install -e \"./$1\"' sh",
+        "sh -c 'echo $1' sh a",
+        "ls -d */ | xargs -I{} pip install -e ./{}",
+    ],
+)
+def test_other_xargs_scripts_pass(command: str) -> None:
+    assert _look(command).denials == []
+
+
+def test_source_after_a_double_dash() -> None:
+    assert "straight from a download" in _look(f"source -- <(curl {URL})").denials[0]
+    assert _look("source -- ./env.sh").denials == []
+
+
+def test_only_listed_conda_channels_pass(gate, monkeypatch) -> None:
+    def issues(command: str) -> list[str]:
+        return gate.channel_issues(gate.inspect_command(command).channels)
+
+    for command in (
+        "conda install -c conda-forge -c defaults x",
+        "conda install --channel=main r::x",
+        "conda install conda-forge/linux-64::x",
+        "conda install -c ./local x",
+        "conda install x",
+        "conda create -n env -c other",
+        "conda list -c other",
+        "CONDA_CHANNELS=other conda list",
+        "CONDA_CHANNELS=conda-forge conda install x",
+    ):
+        assert issues(command) == [], command
+    for command in (
+        "conda install -c other x",
+        "conda install other::x",
+        "conda install -c conda-forge/label/other x",
+        "conda install -c conda-forge.example x",
+        "mamba create -n env -c other python",
+        "conda install -c other --file environment.yml",
+        "CONDA_CHANNELS=conda-forge,other conda install x",
+        "export CONDA_CHANNELS=other; conda install x",
+    ):
+        found = issues(command)
+        assert len(found) == 1 and "ALLOWED_CONDA_CHANNELS" in found[0], command
+    monkeypatch.setattr(gate, "_fetch_json", lambda url: pytest.fail(f"asked {url}"))
+    assert len(gate.find_issues("conda install -c other x", "/work")) == 1
+    monkeypatch.setattr(gate, "ALLOWED_CONDA_CHANNELS", frozenset({"other"}))
+    assert issues("conda install -c other x") == []
+
+
+def test_conda_defaults_are_main_and_r(gate, monkeypatch) -> None:
+    old = {"license": "MIT", "latest_version": "1", "files": [_conda_file("1", 60)]}
+    asked = _anaconda(monkeypatch, gate, {"package/r/x": old})
+    assert _conda_issues(gate, "conda install -c defaults x") == []
+    assert sorted(asked) == ["package/main/x", "package/r/x"]
+
+
+def test_conda_lookup_that_fails_says_what_is_faster(gate, monkeypatch) -> None:
+    def fail(url: str) -> None:
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(gate, "_fetch_json", fail)
+    assert "x==1.2.3" in _conda_issues(gate, "conda install x")[0]
+
+
+def test_registry_reply_has_a_size_limit(gate, monkeypatch) -> None:
+    monkeypatch.setattr(gate.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(b'{"a": 1}'))
+    assert gate._fetch_json("https://pypi.org/x") == {"a": 1}
+    monkeypatch.setattr(gate, "MAX_REPLY_BYTES", 7)
+    issues = gate.check_packages(gate.inspect_command("pip install x").packages)
+    assert len(issues) == 1 and "larger than" in issues[0]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{"tool_name": "Bash", "tool_input": ["pip install x"]}',
+        '{"tool_name": "Bash", "tool_input": "pip install x"}',
+        '{"tool_name": "Bash", "tool_input": {"command": ["pip install x"]}}',
+        '{"tool_name": "Bash", "cwd": 5, "tool_input": {"command": "npx skills add a/b"}}',
+        '{"tool_name": "Bash", "tool_input": {"command": "x", "a": '
+        + "[" * 200_000
+        + "]" * 200_000
+        + "}}",
+    ],
+    ids=["list", "text", "command list", "folder", "deep"],
+)
+def test_input_of_another_shape_is_denied(payload: str) -> None:
+    result = subprocess.run(
+        [os.environ.get("OWB_HOOK_PYTHON", sys.executable), "-I", str(HOOK)],
+        input=payload,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    assert json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_input_without_a_command_passes(gate, monkeypatch, capsys) -> None:
+    for payload in ('{"tool_name": "Read", "tool_input": []}', '{"tool_name": "Bash"}', "[]"):
+        monkeypatch.setattr("sys.stdin", io.StringIO(payload))
+        assert gate.main() == 0
+        assert capsys.readouterr().out == ""

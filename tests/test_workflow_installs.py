@@ -85,3 +85,8 @@ def test_release_scripts_install_only_the_wheel() -> None:
 )
 def test_planted_unlocked_install_is_caught(line: str) -> None:
     assert unlocked_installs(line)
+
+
+def test_option_table_tools_are_not_built_from_source() -> None:
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    assert "uv sync --locked --no-build --project tests/hooks/option_tools" in text

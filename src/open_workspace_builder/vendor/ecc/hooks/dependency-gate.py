@@ -80,6 +80,7 @@ MAX_REQUIREMENT_FILE_BYTES = 1_000_000
 MAX_PACKAGES = 500
 MAX_STEPS = 20_000
 MAX_BRACKETS = 100
+MAX_VALUE = 4096
 
 SKILL_INSTALLERS = frozenset({"skills", "add-skill", "openskills"})
 SKILL_INSTALLER_MESSAGE = (
@@ -126,6 +127,8 @@ _CONDA_LINE = re.compile(
 # Stands for what xargs reads from its input. The "$" makes it unknown to the
 # rest of this module, and a shell that gets it as text reads it unchanged.
 _PIPED = "${xargs}"
+_ARGUMENT = re.compile(r"\$(?:[@*0-9]|\{[@*0-9][^}]*\})")
+_REFERENCE = re.compile(r"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)[^}]*\})")
 
 
 @dataclass(frozen=True)
@@ -168,13 +171,14 @@ class SourceSpec:
 class Inspection:
     """What a command would install.
 
-    ``indexes`` are package indexes the command names itself. ``denials`` need
-    no registry check.
+    ``indexes`` and ``channels`` are the package indexes and conda channels that
+    the command names itself. ``denials`` need no registry check.
     """
 
     packages: list[PackageSpec] = field(default_factory=list)
     sources: list[SourceSpec] = field(default_factory=list)
     indexes: list[str] = field(default_factory=list)
+    channels: list[str] = field(default_factory=list)
     denials: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     installs: int = 0
@@ -744,10 +748,9 @@ _PROJECT_VALUES = frozenset(
 )
 _CONDA = frozenset({"conda", "mamba", "micromamba"})
 _CONDA_VALUES = frozenset(
-    "-n --name -p --prefix -c --channel --file --clone --solver --repodata-fn --subdir "
+    "-n --name -p --prefix -r -c --channel --file --clone --solver --repodata-fn --subdir "
     "--platform --revision --root-prefix --channel-priority".split()
 )
-_CONDA_CHANNELS = {"defaults": "main", "anaconda": "main"}
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "ash"})
 _COPIERS = frozenset({"cp", "mv", "rsync", "install", "ditto", "ln"})
 _COPY_VALUES = {
@@ -784,6 +787,7 @@ _WGET_VALUES = frozenset(
     "--input-file -U --user-agent --header -T --timeout -t --tries -A -R -D -I -X -l".split()
 )
 _GIT_VALUES = frozenset("-C -c --git-dir --work-tree --namespace --exec-path".split())
+_GIT_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE")
 _CLONE_VALUES = frozenset(
     "-b --branch -o --origin -u --upload-pack --reference --reference-if-able --depth "
     "--shallow-since --shallow-exclude --separate-git-dir -j --jobs --template -c --config "
@@ -974,6 +978,8 @@ class _Inspector:
         self.indexes: list[str] = []
         self.downloads = 0  # Commands so far that print a download.
         self.fed = False  # Whether the current command reads a download.
+        self.values: dict[str, str] = {}  # Shell variables, for finding folders only.
+        self.channels: list[str] = []  # Conda channels set in the environment.
 
     # Reading
 
@@ -1005,6 +1011,7 @@ class _Inspector:
             downloads.append(downloads[-1] + (self.downloads > before))
             folders[command.scope] = self.cwd
         self.fed = fed_from_outside
+        self.cwd = folders[()]
         if readable:
             return
         if self.found.installs > installs:
@@ -1019,36 +1026,77 @@ class _Inspector:
         self.steps += 1
         if self.steps > MAX_STEPS:
             raise _Refused("The command has too many parts to be checked.")
+        start = self.cwd
+        before: dict[str, str | None] = {}  # What "NAME=value program" hides for one command.
+        moves = False
         while words:
             if words[0] == "function":
                 words = words[2:]
                 continue
+            if words[0] in ("for", "select") and words[2:3] == ["in"]:
+                self._loop(words[1], words[3:])
+                return
             if words[0] in _KEYWORDS or re.match(r"^[A-Za-z_]\w*\+?=", words[0]):
-                self._variable(words[0])
+                self._variable(words[0], before)
                 words = words[2 if words[:2] == ["time", "-p"] else 1 :]
                 continue
             program, args = _program_name(words[0]), words[1:]
             if program not in _WRAPPERS:
+                self._program(program, args, command, depth)
+                moves = program in ("cd", "pushd", "eval", "source", ".") and self.cwd != start
                 break
             values, skip = _WRAPPERS[program]
             options, rest = _options(args, values, stop=True)
             if program in ("env", "sudo"):
                 while rest and re.match(r"^[A-Za-z_]\w*=", rest[0]):
-                    self._variable(rest[0])
+                    self._variable(rest[0], before)
                     rest = rest[1:]
+                for folder in _given(options, "-C" if program == "env" else "-D", "--chdir"):
+                    self.cwd = self._path(folder)
             if program == "command" and any(name in ("-v", "-V") for name, _ in options):
                 return
-            if program == "env":
-                split = _given(options, "-S", "--split-string")
-                if split:
-                    self.run(" ".join([*split, *rest]), self.cwd, depth + 1)
-                    return
+            split = _given(options, "-S", "--split-string") if program == "env" else []
+            if split:
+                self.run(" ".join([*split, *rest]), self.cwd, depth + 1)
+                break
             words = rest[skip:]
             if program == "xargs":
                 words = self._xargs(options, words)
-        if not words:
-            return
-        self._program(program, args, command, depth)
+        else:
+            if self.cwd == start:
+                return  # Only assignments: they stay.
+        if not moves:
+            self.cwd = start
+        for name, value in before.items():
+            if value is None:
+                self.values.pop(name, None)
+            else:
+                self.values[name] = value
+
+    def _loop(self, name: str, words: list[str]) -> None:
+        """Remember one value of a loop variable: the first in a skill folder, if any is."""
+        paths = [(word, self._path(word)) for word in words]
+        risky = [word for word, path in paths if path and _in_skill_folder(path)]
+        self._set(name, (risky or words or ["$"])[0])
+
+    def _set(self, name: str, value: str) -> None:
+        value = self._expand(value)
+        self.values[name] = value if len(value) <= MAX_VALUE else "$"
+
+    def _expand(self, text: str) -> str:
+        """Fill in the variables that are known, for finding folders.
+
+        A variable can have another value when the command runs, so a "$" stays
+        behind it and the result never counts as fully known.
+        """
+        return _REFERENCE.sub(
+            lambda match: (
+                f"{self.values[name]}/$"
+                if (name := match.group(1) or match.group(2)) in self.values
+                else match.group()
+            ),
+            text,
+        )
 
     @staticmethod
     def _xargs(options: _Options, words: list[str]) -> list[str]:
@@ -1082,7 +1130,7 @@ class _Inspector:
                     started.append(word)
                 elif word in ("-exec", "-execdir", "-ok", "-okdir"):
                     started = []
-        elif program in ("export", "declare", "typeset"):
+        elif program in ("export", "declare", "typeset", "local", "readonly"):
             for word in args:
                 self._variable(word)
         elif program in ("python", "py"):
@@ -1136,12 +1184,16 @@ class _Inspector:
             takes_command, rest = True, rest[rest.index("-c") + 1 :]
         if takes_command:
             if rest:
-                self.run(rest[0], self.cwd, depth + 1)
+                text = rest[0]
+                if any(_PIPED in word for word in rest[1:]):
+                    text = _ARGUMENT.sub(lambda _: _PIPED, text)
+                self.run(text, self.cwd, depth + 1)
         elif command.stdin is not None and (not rest or rest[0] == "-" or "-s" in args[:index]):
             self.run(command.stdin, self.cwd, depth + 1)
 
     def _source_file(self, args: list[str], command: _Command, depth: int) -> None:
         """``source /dev/stdin`` and ``source <(...)`` run what they are given."""
+        args = args[1:] if args[:1] == ["--"] else args
         if not args or (args[0] not in _STDIN_FILES and args[0] != "$()"):
             return
         if self.fed:
@@ -1248,7 +1300,12 @@ class _Inspector:
         path = self._path(name, cwd)
         text = None
         endings = [p.lower() for p in (path, os.path.realpath(path))] if path else []
-        if path and "://" not in name and all(p.endswith(_REQUIREMENT_SUFFIXES) for p in endings):
+        if (
+            path
+            and not _is_dynamic(path)
+            and "://" not in name
+            and all(p.endswith(_REQUIREMENT_SUFFIXES) for p in endings)
+        ):
             text = _read_text(path)
         if text is None:
             self.found.denials.append(
@@ -1330,6 +1387,8 @@ class _Inspector:
         elif name == "run":
             options, rest = _options(rest, _UV_RUN_VALUES, stop=True)
             self._refuse_hidden_tool(options, _UV_FLAGS | {"--script"}, "uv run")
+            for folder in _given(options, "--directory"):
+                self.cwd = self._path(folder)
             if _given(options, "--with", "-w", "--with-requirements", "--with-editable"):
                 self._python_install(options, [], "uv run")
             module = any(option in ("-m", "--module") for option, _ in options)
@@ -1341,6 +1400,8 @@ class _Inspector:
         if not rest and not origin:
             return
         self._refuse_hidden_tool(options, _UV_FLAGS, "uvx")
+        for folder in _given(options, "--directory"):
+            self.cwd = self._path(folder)
         tool = rest[0] if rest else ""
         if not origin and _program_name(tool.split("@")[0]) == "python":
             self._python_install(options, [], "uvx")
@@ -1391,13 +1452,15 @@ class _Inspector:
         elif name in ("install", "create"):
             options, plain = _options(rest, _CONDA_VALUES)
             self.found.installs += 1
-            channels: list[str] = []
+            channels = [*self.channels]
             for value in _given(before + options, "-c", "--channel"):
                 if "://" in value:
                     self.indexes.append(value)
-                elif not self._unknown(value):
-                    channels.append(value)
+                elif not value.startswith((".", "/", "~", "file:")) and not self._unknown(value):
+                    channels.append(_conda_channel(value))
             files = _given(options, "--file")
+            if plain or files:
+                self.found.channels += [c for c in channels if c not in self.found.channels]
             for word in plain:
                 if word.lower().endswith((".yml", ".yaml", ".txt", ".lock")):
                     files.append(word)
@@ -1435,10 +1498,11 @@ class _Inspector:
             self.found.denials.append(f"'{token}' is not a package name that can be checked.")
             return
         channel, name, version = match.groups()
+        if channel:
+            channels = [_conda_channel(channel)]
+            self.found.channels += [c for c in channels if c not in self.found.channels]
         if name.lower() == "python":
             return  # The interpreter, as with "uv python install".
-        named = [channel] if channel else channels
-        plain = [_CONDA_CHANNELS.get(c.split("/")[0], c.split("/")[0]) for c in named]
         exact = re.match(r"^==([\w.!+]+)$|^=([\w.!+]+)=[\w.*]+$", version)
         start = re.match(r"^=? ?([\w.!+]*\w)(?:\.?\*)?$", version)
         pinned = None
@@ -1446,7 +1510,7 @@ class _Inspector:
             pinned = exact.group(1) or exact.group(2)
         elif start:
             pinned = f"{start.group(1)}.*"
-        self._add_package("conda", name, pinned, channels=tuple(dict.fromkeys(plain)))
+        self._add_package("conda", name, pinned, channels=tuple(dict.fromkeys(channels)))
 
     # Node tools
 
@@ -1596,6 +1660,7 @@ class _Inspector:
                 targets.append(self._path(rest[-1], cwd))
             elif name == "pull":
                 folders = _given(before, "--git-dir", "--work-tree")
+                folders += [f"${name}" for name in _GIT_VARIABLES if name in self.values]
                 targets += [cwd, *(self._path(folder, cwd) for folder in folders)]
         elif program in _SCAFFOLDERS:
             _, plain = _options(args, frozenset({"-m", "--mode"}))
@@ -1690,11 +1755,16 @@ class _Inspector:
     # Shared
 
     def _path(self, name: str, cwd: str | None = "") -> str | None:
-        """Absolute path of *name*, or None if only the shell knows it."""
+        """Absolute path of *name*, or None if only the shell knows where it starts.
+
+        Later parts that only the shell knows keep their "$": enough to see that
+        the path is in a skill folder, too little to read a file.
+        """
         base = self.cwd if cwd == "" else cwd
+        name = self._expand(name)
         name = re.sub(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)", lambda _: self.home, name)
         name = re.sub(r"^(?:\$PWD|\$\{PWD\})(?=/|$)", ".", name)
-        if _is_dynamic(name) or name == "-":
+        if name.startswith("$") or name == "-":
             return None
         if not os.path.isabs(name):
             if base is None:
@@ -1706,10 +1776,11 @@ class _Inspector:
         """True for a name that only the shell knows. xargs hides every name, so it is denied."""
         if not _is_dynamic(token) and "{}" not in token:
             return False
-        if _PIPED in token and not reminder and not token.startswith((".", "/", "~")):
+        if _PIPED in self._expand(token) and not reminder and not token.startswith((".", "/", "~")):
             self.found.denials.append(
                 "The names of the packages come through xargs, so they cannot be checked. Write "
-                "them in the command, or install from a requirement file."
+                "them in the command, or install from a requirement file. For a folder, write "
+                "./{} so that it cannot be an address."
             )
             return True
         self.found.notes.append(f"'{token}' is known only when the command runs; not checked")
@@ -1723,7 +1794,8 @@ class _Inspector:
         runner: str = "",
         channels: tuple[str, ...] = (),
     ) -> None:
-        spec = PackageSpec(ecosystem, name, version, runner, self.cwd or "", channels)
+        cwd = "" if self.cwd is None or _is_dynamic(self.cwd) else self.cwd
+        spec = PackageSpec(ecosystem, name, version, runner, cwd, channels)
         if spec not in self.known:
             self.known.add(spec)
             self.found.packages.append(spec)
@@ -1733,7 +1805,15 @@ class _Inspector:
         if len(self.found.packages) + len(self.found.sources) > MAX_PACKAGES:
             raise _Refused(f"More than {MAX_PACKAGES} packages in one command cannot be checked.")
 
-    def _variable(self, word: str) -> None:
+    def _variable(self, word: str, before: dict[str, str | None] | None = None) -> None:
+        """Note an assignment. *before* gets the value it replaces."""
+        name, assigns, value = word.partition("=")
+        if assigns and name.isidentifier() and name not in ("HOME", "PWD"):
+            if before is not None:
+                before.setdefault(name, self.values.get(name))
+            self._set(name, value)
+        if name == "CONDA_CHANNELS":
+            self.channels = [_conda_channel(c) for c in value.split(",") if c]
         match = _INDEX_VARIABLES.match(word)
         if match:
             self.indexes += match.group(1).split()
@@ -1763,6 +1843,11 @@ def _is_skill_installer(token: str) -> bool:
     name = token.strip().lower()
     name = name.rpartition("npm:")[2] if "npm:" in name else name
     return re.split(r"[@=<>~!\[]", name, maxsplit=1)[0] in SKILL_INSTALLERS
+
+
+def _conda_channel(name: str) -> str:
+    """Channel without a platform. A label is kept: it holds other packages."""
+    return name if "/label/" in name else name.split("/")[0]
 
 
 def _create_package(token: str) -> str:
@@ -1895,6 +1980,18 @@ ALLOWED_INDEX_HOSTS: frozenset[str] = frozenset(
     }
 )
 
+# Conda channels a command may name. Anyone can open a channel on anaconda.org, so
+# add only those you trust, e.g. "bioconda". "defaults" stands for "main" and "r".
+ALLOWED_CONDA_CHANNELS: frozenset[str] = frozenset(
+    {
+        "conda-forge",
+        "defaults",
+        "main",
+        "r",
+        # "bioconda",
+    }
+)
+
 # CA bundles tried, in order, when the interpreter has no default trust
 # store (e.g. python.org macOS builds before "Install Certificates" runs).
 _FALLBACK_CA_BUNDLES: tuple[str, ...] = (
@@ -1908,6 +2005,11 @@ _FALLBACK_CA_BUNDLES: tuple[str, ...] = (
 CONDA_DEFAULT_CHANNELS: tuple[str, ...] = ("conda-forge", "main")
 
 REGISTRY_TIMEOUT_SECONDS = 10
+# anaconda.org needs about 6 seconds for the document of a large package.
+CONDA_TIMEOUT_SECONDS = 30
+
+# The largest reply seen is 79 MB (npm: renovate), most are below 40 MB.
+MAX_REPLY_BYTES = 150_000_000
 
 # All registry checks of one command together, and the whole run. Reaching either
 # blocks the command.
@@ -1968,10 +2070,15 @@ def _ssl_context() -> ssl.SSLContext:
 
 def _fetch_json(url: str) -> Any:
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    conda = url.startswith("https://api.anaconda.org/")
+    timeout = CONDA_TIMEOUT_SECONDS if conda else REGISTRY_TIMEOUT_SECONDS
     with urllib.request.urlopen(  # noqa: S310 - fixed https registry URLs
-        req, timeout=REGISTRY_TIMEOUT_SECONDS, context=_ssl_context()
+        req, timeout=timeout, context=_ssl_context()
     ) as resp:
-        return json.loads(resp.read())
+        reply = resp.read(MAX_REPLY_BYTES + 1)
+    if len(reply) > MAX_REPLY_BYTES:
+        raise OSError(f"the reply is larger than {MAX_REPLY_BYTES} bytes")
+    return json.loads(reply)
 
 
 def evaluate_license(expression: str | None) -> tuple[bool, bool]:
@@ -2203,7 +2310,9 @@ def _check_conda_channel(channel: str, pkg_name: str, version: str | None) -> di
         result["error"] = f"anaconda.org returned HTTP {e.code} for '{channel}::{pkg_name}'."
         return result
     except (urllib.error.URLError, json.JSONDecodeError, OSError) as e:
-        result["error"] = f"Failed to reach anaconda.org: {e}"
+        result["error"] = f"Failed to reach anaconda.org: {e}."
+        if not exact:
+            result["error"] += f" Naming the version ({pkg_name}==1.2.3) is much faster."
         return result
 
     files = data.get("distributions" if exact else "files") or []
@@ -2233,9 +2342,14 @@ def check_conda(
     The channels that the command names come first, then CONDA_DEFAULT_CHANNELS.
     Returns the first result that fails, or the first one if all pass.
     """
-    for group in (channels, CONDA_DEFAULT_CHANNELS):
-        found = [_check_conda_channel(channel, pkg_name, version) for channel in group]
-        results = [result for result in found if result]
+    named = [c for name in channels for c in (("main", "r") if name == "defaults" else (name,))]
+    for group in (named, CONDA_DEFAULT_CHANNELS):
+        if not group:
+            continue
+        pool = ThreadPoolExecutor(max_workers=PARALLEL_CHECKS)
+        jobs = [pool.submit(_check_conda_channel, c, pkg_name, version) for c in group]
+        results = [result for result in [job.result() for job in jobs] if result]
+        pool.shutdown()
         if results:
             return next(
                 (
@@ -2245,7 +2359,7 @@ def check_conda(
                 ),
                 results[0],
             )
-    searched = ", ".join(dict.fromkeys((*channels, *CONDA_DEFAULT_CHANNELS)))
+    searched = ", ".join(dict.fromkeys((*named, *CONDA_DEFAULT_CHANNELS)))
     wanted = f"{pkg_name} {version}" if version else pkg_name
     return {
         "package": pkg_name,
@@ -2484,6 +2598,16 @@ def index_issues(indexes: list[str]) -> list[str]:
     ]
 
 
+def channel_issues(channels: list[str]) -> list[str]:
+    """The conda channels that a command names must be listed, like a package index."""
+    return [
+        f"The command installs from the conda channel '{channel}', which is not listed. If you "
+        "trust it, add it to ALLOWED_CONDA_CHANNELS."
+        for channel in channels
+        if channel not in ALLOWED_CONDA_CHANNELS
+    ]
+
+
 def _out_of_time(*_: object) -> None:
     raise TimeoutError(f"not finished after {TOTAL_SECONDS} seconds")
 
@@ -2493,7 +2617,12 @@ def find_issues(command: str, cwd: str) -> list[str]:
     found = inspect_command(command, cwd)
     for note in found.notes:
         _note(note)
-    issues = [*found.denials, *index_issues(found.indexes), *source_issues(found.sources)]
+    issues = [
+        *found.denials,
+        *index_issues(found.indexes),
+        *channel_issues(found.channels),
+        *source_issues(found.sources),
+    ]
     # Nothing is sent to a registry for a command that is blocked anyway.
     return issues or check_packages(found.packages)
 
@@ -2536,20 +2665,32 @@ def _in_a_thread(command: str, cwd: str) -> list[str]:
     return issues[0]
 
 
-def main() -> int:
+def _read_request() -> tuple[str, str] | None:
+    """The command and its folder, or None if this is not a shell command."""
     try:
         payload = json.load(sys.stdin)
-    except (json.JSONDecodeError, ValueError):
-        return 0
+    except ValueError:
+        return None
     if not isinstance(payload, dict) or payload.get("tool_name", "") != "Bash":
-        return 0
-    command = (payload.get("tool_input") or {}).get("command", "")
+        return None
+    tool_input = payload.get("tool_input") or {}
+    if not isinstance(tool_input, dict):
+        raise TypeError("the tool input is not an object")
+    command = tool_input.get("command")
     if not command:
-        return 0
+        return None
+    if not isinstance(command, str):
+        raise TypeError("the command is not text")
+    return command, payload.get("cwd") or os.getcwd()
 
+
+def main() -> int:
     limited = _with_alarm if hasattr(signal, "SIGALRM") else _in_a_thread
     try:
-        issues = limited(command, payload.get("cwd") or os.getcwd())
+        request = _read_request()
+        if request is None:
+            return 0
+        issues = limited(*request)
     except Exception as error:  # noqa: BLE001 - a crash would let the command through
         issues = [f"The gate failed on this command ({type(error).__name__}: {error})."]
 

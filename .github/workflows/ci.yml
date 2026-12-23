@@ -71,7 +71,7 @@ jobs:
           OWB_HOOK_PYTHON="$(uv python find --no-project 3.9)"
           export OWB_HOOK_PYTHON
           npm ci --ignore-scripts --prefix tests/hooks/option_tools
-          uv sync --locked --project tests/hooks/option_tools
+          uv sync --locked --no-build --project tests/hooks/option_tools
           uv run --no-sync pytest tests/hooks -k "live_registry or works_alone or option_tables" -v
 
   sast:
