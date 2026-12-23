@@ -37,8 +37,10 @@ below the timeout above: a hook that is stopped by its timeout blocks nothing.
 
 This is a guard against mistakes, not a sandbox. It cannot see package names in
 variables, strings built for eval, encoded commands, aliases, scripts that
-install something themselves, text piped into a shell, or files written by
-other tools than Bash.
+install something themselves, text piped into a shell, files written by other
+tools than Bash, updates of what is installed already, or package managers it
+does not know. An agent that can write files can also change what the gate
+trusts: this file, its cache, lock files and node_modules.
 
 Exit behavior:
   - Exit 0 with JSON {"hookSpecificOutput": {"permissionDecision": "deny", ...}}
@@ -50,6 +52,7 @@ Exit behavior:
 from __future__ import annotations
 
 import json
+import signal
 import ssl
 import sys
 import time
@@ -70,6 +73,9 @@ from urllib.parse import urlsplit
 
 MAX_NESTING = 5
 MAX_REQUIREMENT_FILE_BYTES = 1_000_000
+MAX_PACKAGES = 500
+MAX_STEPS = 20_000
+MAX_BRACKETS = 100
 
 SKILL_INSTALLERS = frozenset({"skills", "add-skill", "openskills"})
 SKILL_INSTALLER_MESSAGE = (
@@ -98,6 +104,15 @@ _SOURCE_RE = re.compile(
     re.I,
 )
 _HOSTED = {"github": "github.com", "gitlab": "gitlab.com", "bitbucket": "bitbucket.org"}
+_REQUIREMENT_SUFFIXES = (".txt", ".in", ".lock", ".pip")
+_VERSION = r"(?:===?|~=|!=|<=?|>=?) ?[A-Za-z0-9][A-Za-z0-9.*+!_-]*"
+# Matched after runs of white space are reduced to one space.
+_REQUIREMENT_LINE = re.compile(
+    r"^(?:[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])? ?(?:\[[A-Za-z0-9._, -]*\])? ?"
+    r"(?:\(? ?" + _VERSION + r"(?: ?, ?" + _VERSION + r")* ?,? ?\)?|@ ?\S+)? ?(?:;.*)?|"
+    r"(?:\.{0,2}/|~/)\S+|\.{1,2}|(?:(?:git|hg|svn|bzr)\+)?[a-z+]+://\S+|\S+\.whl)$",
+    re.S,
+)
 _ARCHIVE_SUFFIXES = (".whl", ".tar.gz", ".tgz", ".zip", ".tar.bz2")
 
 
@@ -136,13 +151,22 @@ class SourceSpec:
 
 @dataclass
 class Inspection:
-    """What a command would install. ``denials`` need no registry check."""
+    """What a command would install.
+
+    ``indexes`` are package indexes the command names itself. ``denials`` need
+    no registry check.
+    """
 
     packages: list[PackageSpec] = field(default_factory=list)
     sources: list[SourceSpec] = field(default_factory=list)
+    indexes: list[str] = field(default_factory=list)
     denials: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     installs: int = 0
+
+
+class _Refused(Exception):
+    """The command is too large or too deep to be checked."""
 
 
 # --- Reading shell text ---
@@ -182,10 +206,23 @@ class _Reader:
     def _nested(self) -> None:
         """Read up to the closing bracket as a subshell."""
         outer, self.scope = self.scope, self._child_scope()
+        if len(self.scope) > MAX_BRACKETS:
+            raise _Refused("The command is nested too deeply to be checked.")
         try:
             self.read(nested=True)
         finally:
             self.scope = outer
+
+    def _arithmetic(self, start: int) -> bool:
+        """Pass over ``((...))`` at *start*, reading only the substitutions in it."""
+        if not self.text.startswith("((", start):
+            return False
+        close = self._matching(start, "(", ")", quotes=True)
+        if self.text[close - 1] != ")":
+            return False
+        self._substitutions(self.text[start + 2 : close - 1])
+        self.pos = close + 1
+        return True
 
     def read(self, nested: bool = False) -> None:
         text, end = self.text, len(self.text)
@@ -216,6 +253,12 @@ class _Reader:
                     finish()
                     if nested:
                         return
+                elif (
+                    char == "("
+                    and all(word in _BEFORE_ARITHMETIC for word in command.words)
+                    and self._arithmetic(self.pos)
+                ):
+                    command.words.append("$(())")
                 elif char == "(":
                     self.pos += 1
                     is_array = bool(command.words) and text[self.pos - 2] == "="
@@ -289,7 +332,7 @@ class _Reader:
             if char == "\\":
                 inner.pos += 2
             elif char == "$":
-                inner._dollar()
+                inner._dollar(quoted=True)
             elif char == "`":
                 inner._backtick()
             else:
@@ -339,7 +382,7 @@ class _Reader:
                     parts.append(char + following)
                 self.pos += 2
             elif char == "$" and text[self.pos + 1 : self.pos + 2] not in ("'", '"'):
-                parts.append(self._dollar())
+                parts.append(self._dollar(quoted=True))
             elif char == "`":
                 parts.append(self._backtick())
             else:
@@ -347,20 +390,17 @@ class _Reader:
                 self.pos += 1
         raise _Unreadable
 
-    def _dollar(self) -> str:
+    def _dollar(self, quoted: bool = False) -> str:
         text, start = self.text, self.pos
         following = text[start + 1 : start + 2]
         if following == "(":
-            if text.startswith("((", start + 1):
-                close = self._matching(start + 1, "(", ")")
-                if text[close - 1] == ")":
-                    self.pos = close + 1
-                    return "$(())"
+            if self._arithmetic(start + 1):
+                return "$(())"
             self.pos = start + 2
             self._nested()
             return "$()"
         if following == "{":
-            close = self._matching(start + 1, "{", "}")
+            close = self._matching(start + 1, "{", "}", quotes=not quoted)
             self.pos = start + 2
             self._substitutions(text[self.pos : close])
             self.pos = close + 1
@@ -374,12 +414,15 @@ class _Reader:
         self.pos += 1
         return "" if following == '"' else "$"
 
-    def _matching(self, start: int, opening: str, closing: str) -> int:
+    def _matching(self, start: int, opening: str, closing: str, quotes: bool) -> int:
+        """Position of the bracket that closes the one at *start*."""
+        skipped = r"""\\.|"(?:[^"\\]|\\.)*"|""" + ("'[^']*'|" if quotes else "")
         depth = 0
-        for match in re.compile(f"[{opening}{closing}]").finditer(self.text, start):
-            depth += 1 if match.group() == opening else -1
-            if depth == 0:
-                return match.start()
+        for match in re.compile(f"{skipped}[{opening}{closing}]", re.S).finditer(self.text, start):
+            if len(match.group()) == 1:
+                depth += 1 if match.group() == opening else -1
+                if depth == 0:
+                    return match.start()
         raise _Unreadable
 
     def _backtick(self) -> str:
@@ -424,24 +467,51 @@ _PIP_VALUES = frozenset(
     "--use-deprecated -r --requirement --build-constraint --uploaded-prior-to".split()
 )
 _UV_VALUES = frozenset(
-    "-p --python --index --default-index -i --index-url --extra-index-url -f --find-links --extra "
-    "--group --package --rev --tag --branch --bounds --directory --project --cache-dir "
-    "--config-file --color --prerelease --resolution --exclude-newer --exclude-newer-package "
-    "--marker -m --module -P --upgrade-package --link-mode --index-strategy --keyring-provider "
-    "--python-version --python-platform --torch-backend -t --target --prefix -c --constraint "
-    "--constraints --override --overrides --build-constraint --build-constraints -b "
-    "--reinstall-package --refresh-package --no-build-package --no-binary-package --no-binary "
-    "--only-binary -C --config-setting --config-settings --allow-insecure-host --env-file -r "
-    "--requirement --requirements --with -w --with-requirements --with-editable --from --only-group "
-    "--no-group --no-extra --optional --script --excludes --fork-strategy".split()
+    (
+        "--allow-insecure-host -b --bounds --branch --build-constraint --build-constraints -C -c "
+        "--cache-dir --cert --color --config-file --config-setting --config-settings "
+        "--config-settings-package --constraint --constraints --default-index --directory "
+        "--env-file --exclude-newer --exclude-newer-package --excludes --extra --extra-index-url "
+        "-f --find-links --fork-strategy --from --group -i --index --index-strategy --index-url "
+        "--keyring-provider --link-mode -m --marker --module --no-binary --no-binary-package "
+        "--no-build-isolation-package --no-build-package --no-editable-package --no-extra "
+        "--no-group --no-install-package --no-sources-package --only-binary --only-group "
+        "--optional --output-format --override --overrides -P -p --package --prefix --prerelease "
+        "--prerelease-package --project --python --python-fetch --python-platform "
+        "--python-preference --python-version -r --refresh-package --reinstall-package "
+        "--requirement --requirements --resolution --rev --script -t --tag --target "
+        "--torch-backend --upgrade-group --upgrade-package -w --with --with-editable "
+        "--with-executables-from --with-requirements"
+    ).split()
 )
 _PIPX_VALUES = frozenset(
-    "--spec -i --index-url --pip-args --python --suffix --backend --preinstall --with".split()
+    (
+        "--backend --fetch-python -i --index-url --pip-args --preinstall --python -r "
+        "--requirement --spec --suffix --with"
+    ).split()
 )
 _NPM_VALUES = frozenset(
-    "--prefix -C --registry --tag -w --workspace --userconfig --globalconfig --cache --omit "
-    "--include --loglevel --otp --install-strategy --before --min-release-age --cpu --os --libc "
-    "--script-shell --node-options --save-prefix --package -p --call -c --location".split()
+    (
+        "--_auth --access --allow-directory --allow-file --allow-git --allow-remote "
+        "--allow-scripts --also --audit-level --auth-type --before --browser -C -c --ca --cache "
+        "--cache-max --cache-min --cafile --call --cert --cidr --color --cpu --depth "
+        "--description --diff --diff-dst-prefix --diff-src-prefix --diff-unified --edit-dir "
+        "--editor --expect-result-count --expires --extension-file --fetch-retries "
+        "--fetch-retry-factor --fetch-retry-maxtimeout --fetch-retry-mintimeout --fetch-timeout "
+        "--git --global-ignore-file --globalconfig --heading --https-proxy --include "
+        "--init-author-email --init-author-name --init-author-url --init-license --init-module "
+        "--init-type --init-version --init.author.email --init.author.name --init.author.url "
+        "--init.license --init.module --init.version --install-strategy --key -L --libc "
+        "--local-address --location --lockfile-version --loglevel --logs-dir --logs-max -m "
+        "--maxsockets --message --min-release-age --min-release-age-exclude --name --node-gyp "
+        "--node-options --noproxy --omit --only --orgs --orgs-permission --os --otp -p "
+        "--pack-destination --package --packages --packages-and-scopes-permission --password "
+        "--patches-dir --prefix --preid --provenance-file --proxy --registry "
+        "--replace-registry-host --save-prefix --sbom-format --sbom-type --scope --scopes "
+        "--script-shell --searchexclude --searchlimit --searchopts --searchstaleness --shell "
+        "--tag --tag-version-prefix --to --token-description --umask --user-agent --userconfig "
+        "--viewer -w --which --workspace"
+    ).split()
 )
 _PNPM_VALUES = frozenset(
     "-C --dir --filter -F --filter-prod --store-dir --virtual-store-dir --registry --package "
@@ -456,6 +526,51 @@ _BUN_VALUES = frozenset(
     "--cwd -c --config --registry --cache-dir --backend --cafile --ca -p --package --omit "
     "--minimum-release-age --linker --network-concurrency --concurrent-scripts --filter".split()
 )
+# Options without a value that may come before the tool of a runner. An option
+# that is in neither table could hide the tool, so the runner is refused.
+_UV_FLAGS = frozenset(
+    (
+        "--active --all-extras --all-groups --all-packages --allow-empty-requirements "
+        "--break-system-packages --check --compile-bytecode --dev --dry-run --exact --force "
+        "--frozen --gui-script -h --help --isolated --lfs --locked --managed-python -n "
+        "--native-tls --no-allow-empty-requirements --no-break-system-packages --no-build "
+        "--no-build-isolation --no-cache --no-config --no-default-groups --no-deps --no-dev "
+        "--no-editable --no-env-file --no-index --no-install-local --no-install-project "
+        "--no-install-workspace --no-managed-python --no-preview --no-progress --no-project "
+        "--no-python-downloads --no-require-build-hashes --no-sources --no-sync "
+        "--no-verify-hashes --no-workspace --offline --only-dev --preview -q --quiet --raw "
+        "--refresh --reinstall --require-build-hashes --require-hashes -s --strict --system "
+        "--system-certs -U --upgrade --user -v --verbose --workspace"
+    ).split()
+)
+_NPM_FLAGS = frozenset(
+    (
+        "-a --all --allow-same-version --allow-scripts-pending --allow-scripts-pin "
+        "--allow-unused-patches --audit -B --bin-links --bypass-2fa --commit-hooks -D -d "
+        "--dangerously-allow-all-scripts -dd -ddd --dev --diff-ignore-all-space --diff-name-only "
+        "--diff-no-prefix --diff-text --dry-run -E --engine-strict --expect-results -f --force "
+        "--foreground-scripts --format-package-lock --fund -g --git-tag-version --global "
+        "--global-style -H -h --if-present --ignore-existing --ignore-extension "
+        "--ignore-patch-failures --ignore-scripts --include-attestations --include-staged "
+        "--include-workspace-root --init-private --install-links --iwr --json --keep-edit-dir -l "
+        "--legacy-bundling --legacy-peer-deps --link --long -n --no -O --offline "
+        "--omit-lockfile-registry-resolved --optional -P --package-lock --package-lock-only "
+        "--packages-all --parseable --prefer-dedupe --prefer-offline --prefer-online --production "
+        "--progress --provenance -q --quiet --read-only --rebuild-bundle -S -s --save "
+        "--save-bundle --save-dev --save-exact --save-optional --save-peer --save-prod "
+        "--sign-git-commit --sign-git-tag --silent --strict-allow-scripts --strict-npmrc "
+        "--strict-peer-deps --strict-ssl --timing --unicode --update-notifier --usage -v "
+        "--verbose --version --versions --workspaces --workspaces-update --ws -ws -y --yes"
+    ).split()
+)
+_OTHER_RUNNER_FLAGS = frozenset(
+    (
+        "-b --bun --force --ignore-workspace --offline --prefer-offline --pypackages -q --quiet "
+        "-r --recursive -s --shell-mode --silent --system-site-packages -v --verbose -w "
+        "--workspace-root -y --yes"
+    ).split()
+)
+
 _CARGO_VALUES = frozenset(
     "-F --features --package -p --manifest-path --registry --rename --target --target-dir --root "
     "--version --vers --branch --tag --rev --path --git --index -j --jobs --color --config -Z -C "
@@ -524,8 +639,19 @@ _WRAPPERS: dict[str, tuple[frozenset[str], int]] = {
     "corepack": (frozenset(), 0),
     "busybox": (frozenset(), 0),
 }
-_KEYWORDS = frozenset("! { } if then elif else while until do time coproc".split())
-_PROJECT_RUNNERS = frozenset({"poetry", "pdm", "pipenv", "hatch", "rye"})
+_KEYWORDS = frozenset("! { } -- if then elif else while until do time coproc".split())
+_BEFORE_ARITHMETIC = _KEYWORDS | {"for"}
+_PROJECT_TOOLS = {
+    "poetry": frozenset({"add"}),
+    "pdm": frozenset({"add"}),
+    "rye": frozenset({"add"}),
+    "pipenv": frozenset({"install"}),
+    "hatch": frozenset[str](),
+}
+_PROJECT_VALUES = frozenset(
+    "-G --group --source -E --extras --python --platform --markers -P --project -C --directory "
+    "-p --path --git --url --categories -i --index --pypi-mirror -r --requirements".split()
+)
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "ash"})
 _COPIERS = frozenset({"cp", "mv", "rsync", "install", "ditto", "ln"})
 _COPY_VALUES = {
@@ -556,7 +682,16 @@ _CLONE_VALUES = frozenset(
     "--shallow-since --shallow-exclude --separate-git-dir -j --jobs --template -c --config "
     "--filter --bundle-uri --server-option --revision".split()
 )
-_INDEX_OPTIONS = frozenset("--index-url -i --extra-index-url --index --default-index".split())
+_INDEX_OPTIONS = frozenset(
+    "--index-url -i --extra-index-url --index --default-index -f --find-links".split()
+)
+_INDEX_VARIABLES = re.compile(
+    r"^(?:(?:PIP|UV)_(?:EXTRA_|DEFAULT_)?INDEX(?:_URL)?|(?:PIP|UV)_FIND_LINKS|"
+    r"npm_config_registry|YARN_REGISTRY|YARN_NPM_REGISTRY_SERVER|BUN_CONFIG_REGISTRY)=(.+)$",
+    re.I | re.S,
+)
+# npm reads one of these after an option without a value as its value.
+_LITERALS = frozenset({"true", "false", "null", "always"})
 
 _Options = list[tuple[str, "str | None"]]
 
@@ -590,7 +725,21 @@ def _options(
             options.append((word[:2], word[2:].removeprefix("=")))
         else:
             options.append((word, None))
+            if values is _NPM_VALUES and index < len(args) and args[index] in _LITERALS:
+                index += 1
     return options, plain
+
+
+def _may_hide_the_tool(options: _Options, flags: frozenset[str]) -> str:
+    """The option in front of the tool, if the "tool" may really be its value."""
+    if not options or options[-1][1] is not None:
+        return ""
+    name = options[-1][0]
+    if name in flags or name.startswith("--no-"):
+        return ""
+    if not name.startswith("--") and all(f"-{letter}" in flags for letter in name[1:]):
+        return ""
+    return name
 
 
 def _subcommand(
@@ -654,8 +803,11 @@ def _parse_npm_spec(token: str) -> tuple[str, str | None] | None:
 def _source(text: str) -> SourceSpec:
     """Describe a repository or URL; the location is empty unless it is plain."""
     address = re.sub(r"^(?:git|hg|svn|bzr)\+", "", text.strip(), flags=re.I)
+    shown = re.sub(r"(?<=://)[^/@\s]*@", "", text)  # It may hold a password.
     hosted = re.match(r"^(github|gitlab|bitbucket):(?!//)(.*)$", address, re.I)
     remote = re.match(r"^(?:[\w.-]+@)([\w.-]+):(?!//)(.*)$", address)
+    if not address.isascii() or "\\" in address:
+        return SourceSpec(shown, "")
     if hosted:
         host, path = _HOSTED[hosted.group(1).lower()], hosted.group(2)
     elif remote:
@@ -664,13 +816,37 @@ def _source(text: str) -> SourceSpec:
         try:
             parts = urlsplit(address)
             host, path = parts.hostname or "", parts.path
+            if parts.scheme.lower() not in ("https", "ssh") or parts.port:
+                host = ""
         except ValueError:
-            return SourceSpec(text, "")
+            host, path = "", ""
     else:
         host, path = "github.com", address
     path = re.split(r"[#@?]", path, maxsplit=1)[0].strip("/").removesuffix(".git")
     plain = re.fullmatch(r"[\w-][\w.-]*/[\w-][\w.-]*", path)
-    return SourceSpec(text, f"{host}/{path}".lower() if host and plain else "")
+    return SourceSpec(shown, f"{host}/{path}".lower() if host and plain else "")
+
+
+def index_host(url: str) -> str:
+    """Host of a package index, or "" if the address is not a plain https one."""
+    url = re.sub(r"^[\w-]+=(?=https?:)", "", url.strip())
+    try:
+        parts = urlsplit(url)
+        plain = parts.scheme.lower() == "https" and not parts.port and url.isascii()
+        return (parts.hostname or "").lower() if plain and "\\" not in url else ""
+    except ValueError:
+        return ""
+
+
+def _read_text(path: str) -> str | None:
+    """Content of a regular file, up to one character past the size limit."""
+    try:
+        if not os.path.isfile(path):
+            return None
+        with open(path, encoding="utf-8-sig") as file:
+            return file.read(MAX_REQUIREMENT_FILE_BYTES + 1)
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
 
 
 class _Inspector:
@@ -678,18 +854,20 @@ class _Inspector:
         self.home = home
         self.found = Inspection()
         self.cwd: str | None = None
+        self.steps = 0
+        self.known: set[PackageSpec] = set()
+        self.indexes: list[str] = []
 
     # Reading
 
     def run(self, text: str, cwd: str | None, depth: int = 0) -> None:
         if depth > MAX_NESTING:
-            self.found.denials.append("The command is nested too deeply to be checked.")
-            return
+            raise _Refused("The command is nested too deeply to be checked.")
         commands: list[_Command] = []
         readable = True
         try:
             _Reader(text, commands, (), [0]).read()
-        except (_Unreadable, RecursionError):
+        except _Unreadable:
             readable = False
         installs = self.found.installs
         folders: dict[tuple[int, ...], str | None] = {(): cwd}
@@ -711,15 +889,26 @@ class _Inspector:
             self.found.notes.append("the command could not be read to its end")
 
     def _command(self, words: list[str], command: _Command, depth: int) -> None:
+        self.steps += 1
+        if self.steps > MAX_STEPS:
+            raise _Refused("The command has too many parts to be checked.")
         while words:
+            if words[0] == "function":
+                words = words[2:]
+                continue
             if words[0] in _KEYWORDS or re.match(r"^[A-Za-z_]\w*\+?=", words[0]):
-                words = words[1:]
+                self._variable(words[0])
+                words = words[2 if words[:2] == ["time", "-p"] else 1 :]
                 continue
             program, args = _program_name(words[0]), words[1:]
             if program not in _WRAPPERS:
                 break
             values, skip = _WRAPPERS[program]
             options, rest = _options(args, values, stop=True)
+            if program in ("env", "sudo"):
+                while rest and re.match(r"^[A-Za-z_]\w*=", rest[0]):
+                    self._variable(rest[0])
+                    rest = rest[1:]
             if program == "command" and any(name in ("-v", "-V") for name, _ in options):
                 return
             if program == "env":
@@ -741,10 +930,19 @@ class _Inspector:
             _, plain = _options(args, frozenset())
             self.cwd = self._path(plain[0] if plain else "~")
         elif program == "find":
-            for index, word in enumerate(args):
-                if word in ("-exec", "-execdir", "-ok", "-okdir"):
-                    self._command(args[index + 1 :], command, depth)
-        elif program == "python":
+            started: list[str] | None = None
+            for word in [*args, ";"]:
+                if started is not None and word in (";", "+"):
+                    self._command(started, command, depth)
+                    started = None
+                elif started is not None:
+                    started.append(word)
+                elif word in ("-exec", "-execdir", "-ok", "-okdir"):
+                    started = []
+        elif program in ("export", "declare", "typeset"):
+            for word in args:
+                self._variable(word)
+        elif program in ("python", "py"):
             self._python(args, command, depth)
         elif program == "pip":
             self._pip(args)
@@ -752,10 +950,14 @@ class _Inspector:
             self._uv(program, args, command, depth)
         elif program == "pipx":
             self._pipx(args)
-        elif program in _PROJECT_RUNNERS:
-            _, name, rest = _subcommand(args, frozenset(), frozenset({"run"}))
+        elif program in _PROJECT_TOOLS:
+            verbs = _PROJECT_TOOLS[program]
+            _, name, rest = _subcommand(args, _PROJECT_VALUES, verbs | {"run"})
             if name == "run":
                 self._command(rest, command, depth)
+            elif name in verbs:
+                options, plain = _options(rest, _PROJECT_VALUES)
+                self._python_install(options, [*plain, *_given(options, "--git", "--url")])
         elif program in _NODE_VALUES or program in _RUNNER_PROGRAMS:
             self._node(program, args, depth)
         elif program in SKILL_INSTALLERS:
@@ -813,11 +1015,14 @@ class _Inspector:
         before, name, rest = _subcommand(
             args, values, _OTHER_SUBCOMMANDS | {"install", "inspect", "debug", "completion"}
         )
-        if name == "install":
+        if name in ("install", "download", "wheel"):
             rest = [self._clustered(word) for word in rest]
             rest = [part for word in rest for part in word]
             options, plain = _options(rest, values)
             self._python_install(before + options, plain)
+        elif name == "sync":  # uv pip sync: every plain word is a requirement file
+            options, plain = _options(rest, values)
+            self._python_install(before + options + [("-r", word) for word in plain], [])
 
     @staticmethod
     def _clustered(word: str) -> list[str]:
@@ -833,12 +1038,10 @@ class _Inspector:
             self._requirement_file(name, self.cwd, set())
         for value in _given(options, "-e", "--editable", "--with-editable"):
             self._python_package(value, runner)
-        for value in _given(options, "--with", "-w"):
+        for value in _given(options, "--with", "-w", "--with-executables-from"):
             for part in value.split(","):
                 self._python_package(part, runner)
-        for url in _given(options, *_INDEX_OPTIONS):
-            if not re.match(r"^(?:\w+=)?https://pypi\.org/", url):
-                self.found.notes.append(f"packages may come from another index: {url}")
+        self.indexes += _given(options, *_INDEX_OPTIONS)
         for word in plain:
             self._python_package(word, runner)
 
@@ -872,39 +1075,60 @@ class _Inspector:
         self._add_package("python", *parsed, runner)
 
     def _requirement_file(self, name: str, cwd: str | None, seen: set[str]) -> None:
-        unreadable = f"The requirement file '{name}' cannot be read, so its packages are unchecked."
+        """Read the packages in a requirement file.
+
+        Nothing from the file is repeated in a message or looked up unless the
+        whole file reads as requirements: the name could point at anything.
+        """
+        if os.path.basename(name) in ("pyproject.toml", "setup.py", "setup.cfg"):
+            self.found.notes.append(f"the dependencies of the project in '{name}' are not checked")
+            return
         path = self._path(name, cwd)
-        if path is None or "://" in name or not os.path.isfile(path):
-            self.found.denials.append(unreadable)
+        text = None
+        if path and "://" not in name and path.lower().endswith(_REQUIREMENT_SUFFIXES):
+            text = _read_text(path)
+        if path is None or text is None:
+            self.found.denials.append(
+                f"The requirement file '{name}' cannot be read, so its packages are unchecked. "
+                f"It must be a file with one of the endings {', '.join(_REQUIREMENT_SUFFIXES)}."
+            )
             return
         if path in seen:
             return
         seen.add(path)
-        try:
-            with open(path, encoding="utf-8-sig") as file:
-                text = file.read(MAX_REQUIREMENT_FILE_BYTES + 1)
-        except (OSError, UnicodeDecodeError):
-            text = ""
-            self.found.denials.append(unreadable)
         if len(text) > MAX_REQUIREMENT_FILE_BYTES:
-            self.found.denials.append(f"The requirement file '{name}' is too large to check.")
-            return
-        for line in re.sub(r"\\\r?\n", " ", text).splitlines():
-            line = re.sub(r"(?:^|\s)#.*$", "", line).strip()
+            raise _Refused(f"The requirement file '{name}' is too large to be checked.")
+        packages: list[str] = []
+        others: list[tuple[str, str]] = []
+        joined = re.sub(r"\\\r?\n", lambda _: " \0", text)
+        number = 1
+        for line in joined.split("\n"):
+            first, number = number, number + 1 + line.count("\0")
+            line = re.sub(r"(?:^|\s)#.*$", "", " ".join(line.replace("\0", " ").split()))
             if not line:
                 continue
-            if line.startswith("-"):
-                words = line.replace("=", " ", 1).split()
-                if len(words) == 1 and words[0][:2] in ("-r", "-e") and words[0][1] != "-":
-                    words = [words[0][:2], words[0][2:]]
-                if words[0] in ("-r", "--requirement") and len(words) > 1:
-                    self._requirement_file(words[1], os.path.dirname(path), seen)
-                elif words[0] in ("-e", "--editable") and len(words) > 1:
-                    self._python_package(words[1])
-                elif words[0] in _INDEX_OPTIONS and len(words) > 1:
-                    self._python_install([(words[0], words[1])], [])
+            option = re.match(r"^(-[A-Za-z]|--[a-z-]+)(?:\s*=\s*|\s+|(?<=^-[A-Za-z]))(.*)$", line)
+            if option:
+                others.append((option.group(1), option.group(2).strip()))
                 continue
-            self._python_package(re.split(r"\s+--?[A-Za-z]", line, maxsplit=1)[0])
+            if line.startswith("--"):
+                continue
+            requirement = re.split(r"\s+--?[A-Za-z]", line, maxsplit=1)[0]
+            if not _REQUIREMENT_LINE.match(requirement):
+                self.found.denials.append(
+                    f"Line {first} of '{name}' is not a requirement, so the file is not checked."
+                )
+                return
+            packages.append(requirement)
+        for word in packages:
+            self._python_package(word)
+        for option_name, value in others:
+            if option_name in ("-r", "--requirement"):
+                self._requirement_file(value, os.path.dirname(path), seen)
+            elif option_name in ("-e", "--editable"):
+                self._python_package(value)
+            elif option_name in _INDEX_OPTIONS:
+                self.indexes.append(value)
 
     def _uv(self, program: str, args: list[str], command: _Command, depth: int) -> None:
         if program == "uvx":
@@ -927,7 +1151,8 @@ class _Inspector:
                 options, plain = _options(rest, _UV_VALUES)
                 self._python_install(options, _given(options, "--from") or plain)
         elif name == "run":
-            options, rest = _options(rest, _UV_VALUES, stop=True)
+            options, rest = _options(rest, _UV_VALUES - frozenset({"--script"}), stop=True)
+            self._refuse_hidden_tool(options, _UV_FLAGS | {"--script"}, "uv run")
             if _given(options, "--with", "-w", "--with-requirements", "--with-editable"):
                 self._python_install(options, [], "uv run")
             modules = _given(options, "-m", "--module")
@@ -938,6 +1163,7 @@ class _Inspector:
         origin = _given(options, "--from")
         if not rest and not origin:
             return
+        self._refuse_hidden_tool(options, _UV_FLAGS, "uvx")
         tool = rest[0] if rest else ""
         if not origin and _program_name(tool.split("@")[0]) == "python":
             self._python_install(options, [], "uvx")
@@ -954,6 +1180,9 @@ class _Inspector:
         if name == "run":
             options, rest = _options(rest, _PIPX_VALUES, stop=True)
             origin = _given(options, "--spec") or rest[:1]
+            self._refuse_hidden_tool(options, _OTHER_RUNNER_FLAGS, "pipx run")
+            if origin and origin[0].endswith(".py") and "://" not in origin[0]:
+                return
             if any(_is_skill_installer(word) for word in [*origin, *rest[:1]]):
                 self._deny_skill_installer()
             elif origin:
@@ -974,15 +1203,16 @@ class _Inspector:
             return
         values = _NODE_VALUES[program]
         known = _OTHER_SUBCOMMANDS | _NODE_INSTALL[program] | _NODE_RUN[program]
-        known |= _NODE_CREATE[program] | ({"global"} if program == "yarn" else set())
+        known |= _NODE_CREATE[program] | ({"global", "workspace"} if program == "yarn" else set())
         # In front of a subcommand, npm's -p and -c still take a value.
         before, name, rest = _subcommand(args, values, known)
-        if program == "yarn" and name == "global":
-            _, name, rest = _subcommand(rest, values, known)
+        if program == "yarn" and name in ("global", "workspace"):
+            _, name, rest = _subcommand(rest[name == "workspace" :], values, known)
         for folder in _given(before, "--prefix", "-C", "--cwd", "--dir"):
             self.cwd = self._path(folder)
         if name in _NODE_RUN[program]:
             packages: _Options = [("--package", p) for p in _given(before, "--package", "-p")]
+            self._registries(before)
             self._node_run(f"{program} {name}", rest, values, depth, packages)
         elif name in _NODE_CREATE[program]:
             _, plain = _options(rest, values, stop=True)
@@ -992,9 +1222,7 @@ class _Inspector:
         elif name in _NODE_INSTALL[program]:
             options, plain = _options(rest, values)
             self.found.installs += 1
-            for url in _given(before + options, "--registry"):
-                if not url.startswith("https://registry.npmjs.org"):
-                    self.found.notes.append(f"packages may come from another registry: {url}")
+            self._registries(before + options)
             for word in plain:
                 self._node_package(word)
 
@@ -1018,8 +1246,18 @@ class _Inspector:
         if not packages or any(name in ("--no", "--no-install") for name, _ in options):
             return
         self.found.installs += 1
+        self._registries(options)
+        flags = _NPM_FLAGS if values is _NPM_VALUES else _OTHER_RUNNER_FLAGS
+        self._refuse_hidden_tool(options, flags, runner)
         for word in packages:
             self._node_package(word, runner)
+
+    def _registries(self, options: _Options) -> None:
+        self.indexes += [
+            value
+            for name, value in options
+            if value and (name == "--registry" or name.endswith(":registry"))
+        ]
 
     def _node_package(self, token: str, runner: str = "") -> None:
         token = token.strip()
@@ -1034,9 +1272,11 @@ class _Inspector:
             self._add_source(token)
         elif re.match(r"^(?:\.|/|~/|file:|link:|workspace:|portal:)", token):
             return
+        elif re.match(r"^npm:[\d^~=<>*]", spec):
+            self._node_package(f"{name}@{spec[4:]}", runner)
         elif spec.startswith("npm:"):
             self._node_package(spec[4:], runner)
-        elif re.match(r"^(?:\.|/|~/|file:|link:|workspace:|portal:|catalog:)", spec):
+        elif re.match(r"^(?:\.|/|~/|file:|link:|workspace:|portal:|catalog:|patch:)", spec):
             return
         elif _SOURCE_RE.match(spec) or "/" in spec:
             self._add_source(spec)
@@ -1077,6 +1317,8 @@ class _Inspector:
 
     def _writes(self, program: str, args: list[str], command: _Command) -> None:
         targets: list[str | None] = []
+        if program == "gh" and args[:2] == ["repo", "clone"]:
+            program, args = "git", [word for word in args[1:] if word != "--"]
         if program == "git":
             before, name, rest = _subcommand(args, _GIT_VALUES, frozenset({"clone"}))
             cwd = self.cwd
@@ -1093,9 +1335,11 @@ class _Inspector:
             targets = self._copy_targets(program, args)
         elif program == "curl":
             options, _ = _options(args, _CURL_VALUES)
-            clusters = [w for w in args if re.fullmatch(r"-[A-Za-z]{2,}o", w)]
+            clusters = [w for w in args if re.fullmatch(r"-[A-Za-z]+o", w)]
             named = _given(options, "-o", "--output")
             named += [args[args.index(w) + 1] for w in clusters if args.index(w) + 1 < len(args)]
+            attached = [re.match(r"^-[fsSLkgOJRi#]+o(.+)$", w) for w in args]
+            named += [match.group(1) for match in attached if match]
             folders = [self._path(f) for f in _given(options, "--output-dir")] or [self.cwd]
             targets = [self._path(name, folder) for name in named for folder in folders]
             if any(
@@ -1104,18 +1348,20 @@ class _Inspector:
                 targets += folders
         elif program == "wget":
             options, _ = _options(args, _WGET_VALUES)
-            named = _given(options, "-O", "--output-document")
-            named += [
-                args[i + 1]
-                for i, w in enumerate(args[:-1])
-                if re.fullmatch(r"-[A-Za-z]{2,}[OP]", w)
-            ]
-            named += _given(options, "-P", "--directory-prefix")
+            named = _given(options, "-O", "--output-document", "-P", "--directory-prefix")
+            for index, word in enumerate(args):
+                cluster = re.match(r"^-[A-Za-z]+[OP](.*)$", word)
+                if cluster:
+                    named += [cluster.group(1)] if cluster.group(1) else args[index + 1 :][:1]
             targets = [self._path(name) for name in named] or [self.cwd]
         elif program in ("tar", "bsdtar", "unzip"):
-            named = [args[i + 1] for i, w in enumerate(args[:-1]) if w in ("-C", "-d")]
+            named = [
+                args[i + 1] for i, w in enumerate(args[:-1]) if w in ("-C", "-d", "--directory")
+            ]
             named += [w.partition("=")[2] for w in args if w.startswith("--directory=")]
-            unpacks = program == "unzip" or any(
+            named += [w[2:] for w in args if w.startswith("-C") and len(w) > 2]
+            lists = any(re.match(r"^-[A-Za-z]*[lptvZ]", w) for w in args)
+            unpacks = (program == "unzip" and not lists) or any(
                 re.match(r"^-?[A-Za-z]*x|^--(?:extract|get)$", w) for w in args
             )
             targets = [self._path(name) for name in named] or [self.cwd] if unpacks else []
@@ -1148,6 +1394,7 @@ class _Inspector:
         """Absolute path of *name*, or None if only the shell knows it."""
         base = self.cwd if cwd == "" else cwd
         name = re.sub(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)", lambda _: self.home, name)
+        name = re.sub(r"^(?:\$PWD|\$\{PWD\})(?=/|$)", ".", name)
         if _is_dynamic(name) or name == "-":
             return None
         if not os.path.isabs(name):
@@ -1157,7 +1404,7 @@ class _Inspector:
         return os.path.normpath(name)
 
     def _unknown(self, token: str) -> bool:
-        if not _is_dynamic(token):
+        if not _is_dynamic(token) and "{}" not in token:
             return False
         self.found.notes.append(f"'{token}' is known only when the command runs; not checked")
         return True
@@ -1166,11 +1413,33 @@ class _Inspector:
         self, ecosystem: str, name: str, version: str | None, runner: str = ""
     ) -> None:
         spec = PackageSpec(ecosystem, name, version, runner, self.cwd or "")
-        if spec not in self.found.packages:
+        if spec not in self.known:
+            self.known.add(spec)
             self.found.packages.append(spec)
+        self._limit()
+
+    def _limit(self) -> None:
+        if len(self.found.packages) + len(self.found.sources) > MAX_PACKAGES:
+            raise _Refused(f"More than {MAX_PACKAGES} packages in one command cannot be checked.")
+
+    def _variable(self, word: str) -> None:
+        match = _INDEX_VARIABLES.match(word)
+        if match:
+            self.indexes += match.group(1).split()
+
+    def _refuse_hidden_tool(self, options: _Options, flags: frozenset[str], runner: str) -> None:
+        name = _may_hide_the_tool(options, flags)
+        if name:
+            self.found.installs += 1
+            self.found.denials.append(
+                f"The gate does not know the option '{name}' of {runner}, so it cannot tell "
+                f"which package would run. If it takes a value, write {name}=<value>; "
+                "otherwise put it before another option."
+            )
 
     def _add_source(self, text: str) -> None:
         self.found.sources.append(_source(text))
+        self._limit()
 
     def _deny_skill_installer(self) -> None:
         self.found.installs += 1
@@ -1204,8 +1473,18 @@ def _in_skill_folder(path: str) -> bool:
 def inspect_command(command: str, cwd: str | None = None, home: str | None = None) -> Inspection:
     """Report what *command* would install if it ran in *cwd*."""
     inspector = _Inspector(home or os.path.expanduser("~"))
-    inspector.run(command, cwd or None)
-    return inspector.found
+    try:
+        inspector.run(command, cwd or None)
+    except _Refused as refusal:
+        inspector.found.denials.append(str(refusal))
+    except RecursionError:
+        inspector.found.denials.append("The command is nested too deeply to be checked.")
+    found = inspector.found
+    if found.installs:
+        local = re.compile(r"^(?:\.|/|~|file:)|^[\w./-]+$")
+        found.indexes = [url for url in dict.fromkeys(inspector.indexes) if not local.match(url)]
+    found.notes = list(dict.fromkeys(found.notes))[:20]
+    return found
 
 
 def extract_packages(command: str) -> list[PackageSpec]:
@@ -1294,6 +1573,16 @@ FIRST_PARTY_SOURCES: frozenset[str] = frozenset(
     }
 )
 
+# Package indexes a command may name. Add the host of a private index here.
+ALLOWED_INDEX_HOSTS: frozenset[str] = frozenset(
+    {
+        "pypi.org",
+        "registry.npmjs.org",
+        "registry.yarnpkg.com",
+        # "download.pytorch.org",
+    }
+)
+
 # CA bundles tried, in order, when the interpreter has no default trust
 # store (e.g. python.org macOS builds before "Install Certificates" runs).
 _FALLBACK_CA_BUNDLES: tuple[str, ...] = (
@@ -1304,8 +1593,10 @@ _FALLBACK_CA_BUNDLES: tuple[str, ...] = (
 
 REGISTRY_TIMEOUT_SECONDS = 10
 
-# All registry checks of one command together. Reaching this blocks the command.
+# All registry checks of one command together, and the whole run. Reaching either
+# blocks the command.
 CHECK_SECONDS = 40
+TOTAL_SECONDS = 50
 PARALLEL_CHECKS = 8
 
 # A tool that passed for uvx is not checked again for this long.
@@ -1783,6 +2074,21 @@ def source_issues(sources: list[SourceSpec]) -> list[str]:
     ]
 
 
+def index_issues(indexes: list[str]) -> list[str]:
+    """The registry checks say nothing about a package from another index."""
+    return [
+        f"The command installs from another package index ({index_host(url) or 'not plain https'}), "
+        "where the checked license and age do not apply. If you trust it, add its host to "
+        "ALLOWED_INDEX_HOSTS."
+        for url in indexes
+        if index_host(url) not in ALLOWED_INDEX_HOSTS
+    ]
+
+
+def _out_of_time(*_: object) -> None:
+    raise TimeoutError(f"not finished after {TOTAL_SECONDS} seconds")
+
+
 def main() -> int:
     try:
         payload = json.load(sys.stdin)
@@ -1794,16 +2100,26 @@ def main() -> int:
     if not command:
         return 0
 
+    timed = hasattr(signal, "SIGALRM")
     try:
-        found = inspect_command(command, payload.get("cwd") or None)
+        if timed:
+            signal.signal(signal.SIGALRM, _out_of_time)
+            signal.alarm(TOTAL_SECONDS)
+        found = inspect_command(command, payload.get("cwd") or os.getcwd())
         for note in found.notes:
             _note(note)
-        issues = [*found.denials, *source_issues(found.sources), *check_packages(found.packages)]
+        issues = [
+            *found.denials,
+            *index_issues(found.indexes),
+            *source_issues(found.sources),
+        ]
+        # Nothing is sent to a registry for a command that is blocked anyway.
+        issues = issues or check_packages(found.packages)
     except Exception as error:  # noqa: BLE001 - a crash would let the command through
-        if not re.search(r"(?i)\b(?:install|add|npx|bunx|uvx|dlx|skills)\b", command):
-            _note(f"could not check this command: {error!r}")
-            return 0
-        issues = [f"The gate failed on this command: {error!r}"]
+        issues = [f"The gate failed on this command ({type(error).__name__}: {error})."]
+    finally:
+        if timed:
+            signal.alarm(0)
 
     if issues:
         reason = "Dependency gate blocked this command:\n\n" + "\n\n".join(issues)

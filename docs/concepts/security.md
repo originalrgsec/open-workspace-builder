@@ -78,7 +78,7 @@ On-demand scanning is available via `owb security trivy`.
 
 ## Package Quarantine
 
-OWB enforces a 7-day quarantine window on new package versions via `uv.toml exclude-newer`. No package published within the last 7 days can enter the lock file. This provides a buffer against supply-chain attacks that rely on rapid adoption of compromised releases.
+OWB enforces a 7-day quarantine window on new package versions via `exclude-newer` in `pyproject.toml`. No package published within the last 7 days can enter the lock file. This provides a buffer against supply-chain attacks that rely on rapid adoption of compromised releases.
 
 Safe advancement of pinned dates is handled by `owb audit pins`, which checks whether advancing the window would introduce packages with known issues. Emergency bypass is supported with a mandatory audit trail.
 
@@ -93,6 +93,8 @@ Before any new dependency enters the project, a 5-check battery runs automatical
 5. **Quarantine** — 7-day publication window check
 
 The gate is available programmatically via `owb audit gate`. This replaces the earlier prompt-only pre-install rule with an enforceable automated check.
+
+AI assistants can also run the bundled [dependency gate hook](supply-chain-security.md#dependency-gate-for-ai-assistants) before each shell command.
 
 ## Reputation Ledger
 

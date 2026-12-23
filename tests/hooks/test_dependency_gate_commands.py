@@ -136,6 +136,22 @@ def _names(command: str) -> list[str]:
         "cargo install x",
         "go install x",
         "brew install --cask x",
+        "time -p pip install x",
+        "py -m pip install x",
+        "(( a = 1 << 2 ))\npip install x",
+        "for ((i=1; i<8; i<<=1)); do :; done\npip install x",
+        "if (( 1 << 2 )); then :; fi\npip install x",
+        "(( a = $(pip install x) ))",
+        "echo ${a:-'}'}; pip install x",
+        'echo "${a:-it\'s}"; pip install x',
+        "function f { pip install x; }; f",
+        "env A=1 -- pip install x",
+        "poetry add x",
+        "pdm add -G dev x",
+        "pip download x",
+        "yarn workspace app add x",
+        "npm install --yes true x",
+        "npm install x@npm:^1.0.0",
     ],
 )
 def test_install_is_recognized(command: str) -> None:
@@ -213,7 +229,7 @@ def test_requirement_files_are_read(tmp_path: Path) -> None:
         found = _look(command, str(tmp_path))
         versions = [(p.name, p.pinned_version) for p in found.packages]
         assert versions == [("alpha", "1.0"), ("beta", None), ("deep", None)], command
-        assert [s.location for s in found.sources] == ["github.com/a/b", ""]
+        assert [s.location for s in found.sources] == ["", "github.com/a/b"]
         assert found.denials == []
 
 
@@ -255,6 +271,94 @@ def test_other_unreadable_command_passes_with_a_note(command: str) -> None:
     assert "could not be read" in found.notes[0]
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo " + "$(echo " * 300 + "hi" + ")" * 300 + "; npm i x",
+        "(" * 500 + ":" + ")" * 500 + "; npm i x",
+        "find . " + "-exec find . " * 50 + "-exec pip install x \\;",
+        "pip install " + " ".join(f"p{n}" for n in range(12_000)),
+        "npm i " + " ".join(f"a/b{n}" for n in range(12_000)),
+    ],
+)
+def test_oversized_command_is_denied_quickly(command: str) -> None:
+    start = time.monotonic()
+    found = _look(command)
+    assert time.monotonic() - start < 3
+    assert found.denials or [p.name for p in found.packages] == ["x"]
+
+
+@pytest.mark.parametrize(
+    "line", ["a" + "!" * 5000, "a " + " " * 200_000 + "?", "a" + "==1," * 20_000 + "?", "a-" * 9000]
+)
+def test_hostile_requirement_line_is_denied_quickly(tmp_path: Path, line: str) -> None:
+    (tmp_path / "r.txt").write_text(line)
+    start = time.monotonic()
+    assert "Line 1 of" in _look("pip install -r r.txt", str(tmp_path)).denials[0]
+    assert time.monotonic() - start < 2
+
+
+def test_usual_requirement_lines_are_read(tmp_path: Path) -> None:
+    lines = [
+        "a==1.0",
+        "b >= 1.0, < 2.0",
+        "c (>=1.0,!=1.5)",
+        "d[x, y]~=1.4 ; python_version < '3.12'",
+        "e @ https://files.pythonhosted.org/e.whl",
+        "f==1!2.0  # why",
+        "g===1.0",
+        "h==1.0 \\\n    --hash=sha256:00 \\\n    --hash=sha256:11",
+        "i>1,",
+        "j==1.*",
+    ]
+    (tmp_path / "r.txt").write_text("\n".join(lines))
+    found = _look("pip install -r r.txt", str(tmp_path))
+    assert found.denials == []
+    assert [p.name for p in found.packages] == list("abcdfghij")
+    assert _look("uv pip sync r.txt", str(tmp_path)).packages == found.packages
+
+
+def test_large_requirement_file_is_denied_quickly(tmp_path: Path) -> None:
+    (tmp_path / "r.txt").write_text("\n".join(f"p{n}" for n in range(30_000)))
+    start = time.monotonic()
+    assert "More than" in _look("pip install -r r.txt", str(tmp_path)).denials[0]
+    assert time.monotonic() - start < 3
+
+
+@pytest.mark.parametrize(
+    "line", ['{"token": "not-a-secret"}', "[default]", "Bearer not-a-secret", "key = not-a-secret"]
+)
+def test_other_files_are_not_repeated_or_looked_up(tmp_path: Path, line: str) -> None:
+    (tmp_path / "notes.txt").write_text(f"first\n{line}\n")
+    (tmp_path / "config").write_text("first\n")
+    found = _look("pip install -r notes.txt", str(tmp_path))
+    assert found.packages == [] and found.sources == []
+    assert found.denials == [
+        "Line 2 of 'notes.txt' is not a requirement, so the file is not checked."
+    ]
+    found = _look("pip install -r config", str(tmp_path))
+    assert found.packages == [] and "cannot be read" in found.denials[0]
+
+
+def test_password_in_an_address_is_not_repeated() -> None:
+    found = _look("pip install git+https://user:not-a-secret@files.example.invalid/a/b")
+    assert "not-a-secret" not in found.sources[0].text
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "uvx --unknown-option system x",
+        "npx --unknown-option 3 x",
+        "pnpm dlx --unknown-option 3 x",
+        "pipx run --unknown-option 3 x",
+        "uv run --unknown-option managed --with x a.py",
+    ],
+)
+def test_option_that_may_hide_the_tool_is_denied(command: str) -> None:
+    assert "--unknown-option" in _look(command).denials[0]
+
+
 def test_deep_nesting_is_denied() -> None:
     command = "pip install x"
     for _ in range(8):
@@ -277,6 +381,16 @@ def test_name_in_a_variable_is_noted() -> None:
         ("npx -y x@1.2.3 y", ["x"]),
         ("npx -p a -p b tool y", ["a", "b"]),
         ("npx --package=a -c 'npm install b'", ["b", "a"]),
+        ("npx --color always x y", ["x"]),
+        ("npx --fetch-retries 3 x y", ["x"]),
+        ("npx --yes --audit-level high x y", ["x"]),
+        ("npx --yes true x y", ["x"]),
+        ("npx -yq x y", ["x"]),
+        ("uvx --python-preference system x y", ["x"]),
+        ("uv run --python-preference managed --with a b.py", ["a"]),
+        ("uv run --no-sync --all-extras pytest", []),
+        ("uv tool install x --with-executables-from a", ["a", "x"]),
+        ("pipx run tool.py", []),
         ("npx @scope/x y", ["@scope/x"]),
         ("bunx --bun x y", ["x"]),
         ("bun x x y", ["x"]),
@@ -367,6 +481,10 @@ def test_skill_installer_is_denied_with_the_steps(command: str) -> None:
         ),
         ("pip install git+https://github.com/a/b/../../c/d", ""),
         ("cargo install --git https://github.com/a/b", "github.com/a/b"),
+        ("npm install 'https://files.example.invalid\\@github.com/a/b'", ""),
+        ("npm install git+https://github.com:8443/a/b", ""),
+        ("npm install git+http://github.com/a/b", ""),
+        ("npm install git+https://github.com/a/\u212ab", ""),
     ],
 )
 def test_repository_and_url_sources_are_reported(command: str, location: str) -> None:
@@ -399,6 +517,14 @@ def test_only_listed_sources_pass(gate, monkeypatch: pytest.MonkeyPatch) -> None
         "cd ~/{f}/skills/a; curl -O https://files.example.invalid/SKILL.md",
         "wget -O ~/{f}/skills/a/SKILL.md https://files.example.invalid/a",
         "wget -P ~/{f}/skills/a https://files.example.invalid/a",
+        "gh repo clone a/b ~/{f}/skills/b",
+        "cd ~/{f}/skills && gh repo clone a/b -- --depth 1",
+        "curl -Lo ~/{f}/skills/a https://files.example.invalid/a",
+        "curl -so ~/{f}/skills/a https://files.example.invalid/a",
+        "curl -sLo$HOME/{f}/skills/a https://files.example.invalid/a",
+        "wget -qO ~/{f}/skills/a https://files.example.invalid/a",
+        "wget -qP ~/{f}/skills https://files.example.invalid/a",
+        "tar xf /tmp/a.tar --directory ~/{f}/skills",
         "cp -r /tmp/a ~/{f}/skills/",
         "cp -r /tmp/skills ~/{f}",
         "cp -t ~/{f}/skills /tmp/a",
@@ -424,6 +550,8 @@ def test_writing_into_a_skill_folder_is_denied(command: str, folder: str) -> Non
         "cp ~/.claude/skills/a/SKILL.md ~/.claude/skills/a/SKILL.md.bak",
         "ls ~/.claude/skills",
         "cd ~/.claude/skills && git status",
+        "cd ~/.claude/skills/a && wget -qO- https://files.example.invalid/a",
+        "cd ~/.claude/skills/a && unzip -l /tmp/a.zip",
         "cp a.txt ~/.claude/settings.json",
         "cp a.txt docs/skills/a.txt",
         "curl -o /tmp/a https://files.example.invalid/a",
@@ -535,7 +663,7 @@ def test_long_commands_are_read_quickly() -> None:
 
 def _run_hook(folder: Path, command: str, **extra: str) -> tuple[dict, str]:
     result = subprocess.run(
-        [sys.executable, "-I", str(HOOK)],
+        [os.environ.get("OWB_HOOK_PYTHON", sys.executable), "-I", str(HOOK)],
         input=json.dumps(
             {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(folder)}
         ),
@@ -574,11 +702,59 @@ def test_failure_inside_the_gate_is_a_denial(gate, monkeypatch, capsys) -> None:
         raise RuntimeError("broken")
 
     monkeypatch.setattr(gate, "inspect_command", fail)
-    for command, denied in (("pip install x", True), ("ls", False)):
+    for command in ("pip install x", "bun a x", "ls"):
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
         monkeypatch.setattr("sys.stdin", io.StringIO(payload))
         assert gate.main() == 0
-        assert bool(capsys.readouterr().out) is denied
+        assert "gate failed" in capsys.readouterr().out
+
+
+def test_whole_run_is_limited(gate, monkeypatch, capsys) -> None:
+    import io
+
+    monkeypatch.setattr(gate, "TOTAL_SECONDS", 1)
+    monkeypatch.setattr(gate, "inspect_command", lambda *a: time.sleep(5))
+    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}})
+    monkeypatch.setattr("sys.stdin", io.StringIO(payload))
+    start = time.monotonic()
+    gate.main()
+    assert time.monotonic() - start < 3
+    assert "not finished after 1 seconds" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pip install --index-url https://files.example.invalid/simple x",
+        "pip install -ihttps://files.example.invalid/simple x",
+        "pip install --find-links=https://files.example.invalid/ x",
+        "pip install --index-url http://pypi.org/simple x",
+        "uv add --index name=https://files.example.invalid/simple x",
+        "uvx --index-url https://files.example.invalid/simple x",
+        "PIP_INDEX_URL=https://files.example.invalid pip install x",
+        "env UV_DEFAULT_INDEX=https://files.example.invalid uv add x",
+        "export PIP_EXTRA_INDEX_URL=https://files.example.invalid; pip install x",
+        "npm install --registry=https://files.example.invalid x",
+        "npm install --registry https://registry.npmjs.org.example.invalid/ x",
+        "npm install --registry https://registry.npmjs.org@files.example.invalid x",
+        "npm --@a:registry=https://files.example.invalid install @a/x",
+        "npm_config_registry=https://files.example.invalid npx x",
+        "npx --registry https://files.example.invalid x",
+    ],
+)
+def test_other_package_index_is_denied(gate, command: str) -> None:
+    assert len(gate.index_issues(gate.inspect_command(command).indexes)) == 1
+
+
+def test_known_or_unused_package_index_passes(gate) -> None:
+    for command in (
+        "pip install -i https://pypi.org/simple/ x",
+        "pip install --find-links ./wheels x",
+        "npm install --registry https://registry.npmjs.org x",
+        "export PIP_INDEX_URL=https://files.example.invalid",
+        "PIP_INDEX_URL=https://files.example.invalid pip list",
+    ):
+        assert gate.index_issues(gate.inspect_command(command).indexes) == [], command
 
 
 # --- S163 AC-6: npm ---
