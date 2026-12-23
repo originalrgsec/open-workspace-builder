@@ -1,11 +1,22 @@
 # CVE Suppression Registry
-# Each entry represents a known vulnerability suppressed in CI because no fix is available.
-# Run `owb audit check-suppressions` to check if fixes have landed.
+# Each entry is a known vulnerability that CI is told to accept, and until when.
+# scripts/dep_scan_gate.py reads this file. It fails on an entry that has no
+# expiry date, has expired, or no longer matches anything.
+# `blocked_by` marks an entry whose fix exists but cannot be installed yet; the
+# weekly monitor stays quiet about it until it expires.
 
 suppressions:
-  - cve: CVE-2026-4539
-    package: pygments
-    pinned_version: "2.19.2"
-    suppressed_date: "2026-03-24"
-    reason: "ReDoS in AdlLexer regex (local-only attack vector), no upstream fix available"
-    ci_flag: "--ignore-vuln CVE-2026-4539"
+  - cve: CVE-2026-132276
+    package: wcmatch
+    pinned_version: "8.5.2"
+    suppressed_date: "2026-12-22"
+    expires: "2027-03-22"
+    blocked_by: "semgrep requires wcmatch~=8.3 in every release through 1.190.0"
+    reason: "Slow pattern matching on crafted file names. OWB never imports wcmatch; it is present only through the optional semgrep tool, which matches file names in the project being scanned."
+  - cve: CVE-2026-141598
+    package: wcmatch
+    pinned_version: "8.5.2"
+    suppressed_date: "2026-12-22"
+    expires: "2027-03-22"
+    blocked_by: "semgrep requires wcmatch~=8.3 in every release through 1.190.0"
+    reason: "Slow pattern matching on long paths with several ** segments. Same exposure as CVE-2026-132276. semgrep itself stays at 1.79.0 because newer releases pin an mcp version that OWB excludes for its own advisories."

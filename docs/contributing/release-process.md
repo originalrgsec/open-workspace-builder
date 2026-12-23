@@ -79,6 +79,16 @@ git push origin --delete sprint-23-release-rehearsal
 
 The PyPI pre-release file can be yanked via `pypi.org` if the rehearsal produced a broken artifact, but the version string itself is not reclaimable. The sprint-close skill reminds the operator to clean up the tag and Release object; PyPI cleanup is manual.
 
+### Replaying an older tag
+
+A replay checks out the tag, so it uses the tools that tag has locked. Tags before v1.19.0 have no locked build tools; dispatch those from their own workflow (`--ref vX.Y.Z`) and not from `main`.
+
+## Build tools
+
+Workflows install nothing by name. The build backend, `build`, the site generator and the SBOM library come from `[dependency-groups]` in `pyproject.toml`, locked with hashes in `uv.lock` and held to the 7-day quarantine. `tests/test_workflow_installs.py` fails on an unlocked install. The two exceptions install the built wheel the way a user would: the smoke test, and the environment that `generate_sbom.py` measures.
+
+The `release-dry-run` job in `ci.yml` builds the package, the SBOM and the site on every pull request without publishing.
+
 ## What the workflow produces
 
 Every canonical release produces the following artifacts:

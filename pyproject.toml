@@ -137,16 +137,43 @@ line-length = 100
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
+# Tools CI installs. They are locked (with hashes) in uv.lock and subject to the
+# same quarantine as everything else; no workflow may install a tool by name.
+# tests/test_workflow_installs.py enforces this.
+[dependency-groups]
+build-tools = [
+    "build==1.6.1",
+    "setuptools==84.2.1",
+]
+docs = [
+    "mkdocs==1.6.1",
+    "mkdocs-material==9.8.2",
+    "mkdocs-glightbox==0.5.3",
+]
+sbom-tools = [
+    "cyclonedx-python-lib>=9.0,<11",
+]
+
 [tool.uv]
+# 7-day quarantine: nothing published after this instant can be locked. Always
+# an explicit UTC timestamp, because uv reads a bare date as the end of that day
+# in local time. History: docs/contributing/quarantine-history.md.
+# Keep this in pyproject.toml. A uv.toml next to it makes uv warn that the
+# constraints below are ignored, and moving them into uv.toml disables them.
+exclude-newer = "2026-12-15T12:00:00Z"
+# Build backend used when uv builds this project.
+build-constraint-dependencies = ["setuptools==84.2.1"]
+default-groups = []
 # Supply-chain constraints on transitive dependencies (2026-10-21 sweep). Floors are the first
 # release that closes the advisories noted; they prevent a future re-lock
 # from regressing.
 constraint-dependencies = [
     "aiohttp>=3.14.4",            # CVE-2026-111064/111066/69244, GHSA-2g87-pp6c-29x5
     "anyio>=4.14.2",
+    "bracex>=3.0",                # 3 high, 30+ advisories (2026-12-22)
     "certifi>=2026.10.19",        # GHSA-6q48-6c7w-9gw2 # CVE-2026-63374, CVE-2026-64847
     "cryptography>=50.0.0",       # CVE-2026-69247/69248/69249, GHSA-537c-gmf6-5ccf
-    "filelock>=4.2.1",            # GHSA-v4x8-3wr5-3wq8 and 8 related advisories (2026-11-02)
+    "filelock>=4.3.0",            # 2026-11-02 and 2026-12-22 advisories
     "fsspec>=2026.6.0",           # CVE-2026-104851
     "httplib2>=0.32.0",           # CVE-2026-59939
     "idna>=3.15",                 # CVE-2026-45409

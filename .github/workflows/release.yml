@@ -47,16 +47,16 @@ jobs:
           # build a wheel from main's code, not the tag.
           ref: ${{ inputs.tag || github.ref_name }}
 
-      - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5 as of 2026-05-02
+      - name: Install uv
+        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4 as of 2026-05-02
         with:
-          python-version: "3.12"
-
-      - name: Install build dependencies
-        run: pip install build
+          version: "0.13.6"
+          checksum: "f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645"
 
       - name: Build package
-        run: pyproject-build
+        # --no-isolation: use the locked setuptools instead of whatever is
+        # newest on PyPI at release time.
+        run: uv run --locked --python 3.12 --only-group build-tools pyproject-build --no-isolation
 
       - name: Upload dist artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4 as of 2026-05-02
@@ -138,6 +138,12 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install uv
+        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4 as of 2026-05-02
+        with:
+          version: "0.13.6"
+          checksum: "f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645"
+
       - name: Download dist artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4 as of 2026-05-02
         with:
@@ -173,23 +179,16 @@ jobs:
 
       - name: Extract CHANGELOG section
         id: changelog
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           python scripts/extract_changelog.py \
             CHANGELOG.md \
-            "${{ steps.version.outputs.version }}" \
+            "$VERSION" \
             > release-body.md
           echo "--- release body ---"
           cat release-body.md
           echo "--- end release body ---"
-
-      - name: Install SBOM construction library
-        # AD-17: the SBOM generator builds a CycloneDX BOM directly via
-        # cyclonedx-python-lib rather than shelling out to pip-audit (which
-        # was the scaffold approach but failed to include the subject
-        # package and polluted the component list). cyclonedx-python-lib is
-        # an OWB dependency via the [sbom] extra; we install it directly
-        # here to avoid installing OWB itself into the host environment.
-        run: pip install "cyclonedx-python-lib>=9.0,<11"
 
       - name: Generate project SBOM (CycloneDX)
         # AD-17: project SBOM captures OWB's own installed Python dependency
@@ -198,12 +197,14 @@ jobs:
         # isolated venv, installs only the wheel into it, enumerates the
         # resulting distributions via importlib.metadata, and constructs a
         # CycloneDX 1.6 BOM with OWB as metadata.component.
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           WHEEL=$(ls dist/*.whl | head -n1)
-          python scripts/generate_sbom.py \
+          uv run --locked --python 3.12 --only-group sbom-tools python scripts/generate_sbom.py \
             --wheel "$WHEEL" \
-            --version "${{ steps.version.outputs.version }}" \
-            --output "dist/open-workspace-builder-${{ steps.version.outputs.version }}.cdx.json"
+            --version "$VERSION" \
+            --output "dist/open-workspace-builder-${VERSION}.cdx.json"
           ls -la dist/
 
       - name: Create or update GitHub Release

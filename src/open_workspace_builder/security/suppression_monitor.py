@@ -156,6 +156,23 @@ def check_suppression(suppression: Suppression) -> SuppressionStatus:
     )
 
 
+def needs_action(status: SuppressionStatus, today: date | None = None) -> bool:
+    """True if a fix can be applied now.
+
+    A ``blocked_by`` entry waits until its expiry date. Without a valid expiry
+    date the block is ignored, so it cannot stay quiet forever.
+    """
+    if not status.fix_available:
+        return False
+    if not status.suppression.blocked_by:
+        return True
+    try:
+        expires = date.fromisoformat(status.suppression.expires or "")
+    except ValueError:
+        return True
+    return expires < (today or date.today())
+
+
 def check_all_suppressions(path: Path | None = None) -> list[SuppressionStatus]:
     """Load the suppression registry and check each entry against OSV."""
     suppressions = load_suppressions(path)

@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **CI dependency check fails on every known advisory.** `dep-scan` skipped
+  any advisory that had a fix available, so it could not fail on the ones that
+  could be fixed. `scripts/dep_scan_gate.py` now fails on every advisory
+  unless `suppressions.yaml` lists it with a reason and an expiry date.
+  Expired and unused entries also fail.
+- **CI static analysis proves itself.** Each run first scans a file with a
+  known defect and stops if it is not reported. A semgrep error, a file it
+  cannot parse or an empty scan fails.
+- **Build tools are locked.** The build backend, `build`, the site generator,
+  the SBOM library and semgrep come from `uv.lock` with hashes and the 7-day
+  quarantine, not from the newest version on PyPI at release time.
+- **Development lock updated:** bracex 2.6 → 3.3, filelock 4.2.4 → 4.6.1 and
+  build 1.4.2 → 1.6.1.
+  This changes development and CI only. The published package does not carry
+  the lock.
+- **Residual:** two wcmatch advisories (CVE-2026-132276, CVE-2026-141598).
+  The fix is excluded by semgrep's `wcmatch~=8.3` requirement. OWB does not
+  import wcmatch.
+
+### Changed
+
+- `owb audit check-suppressions` reports an entry marked `blocked_by` without
+  exiting 1 until the entry expires. JSON output adds `action_needed`,
+  `blocked_by` and `expires`.
+- The quarantine pin moved from `uv.toml` to `pyproject.toml`.
+
+### Removed
+
+- The GuardDog step in CI. It never ran: its condition was never true on a
+  pull request and its input file does not exist. Locking GuardDog would add
+  12 packages, one of them GPL-licensed. `owb audit deps --deep` still uses it.
+
 ## [1.18.5] - 2026-11-20
 
 ### Security
