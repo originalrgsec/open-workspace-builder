@@ -1,6 +1,6 @@
 # Quarantine Pin History
 
-The 7-day package quarantine is the `exclude-newer` setting in `pyproject.toml`. This page records why it moved. Each advance is deliberate; entries before 2026-12-22 were moved here unchanged from `uv.toml`.
+The 7-day package quarantine is the `exclude-newer` setting in `pyproject.toml`. This page records why it moved. Each advance is deliberate; entries before 2026-12-22 were moved here, lightly edited, from `uv.toml`.
 
 ## 2026-12-22
 
@@ -9,18 +9,18 @@ Advanced from 2026-11-13 to 2026-12-15T12:00:00Z to admit bracex 3.3 and fileloc
 ## Earlier entries
 
 ```text
-Supply-chain post-release quarantine pin per Obsidian/code/supply-chain-protection.md.
+Supply-chain post-release quarantine pin per the supply-chain policy.
 Advances are deliberate, audited via the dependency pre-install gate.
 
 2026-04-11 (OWB-S118 / OWB-SEC-003): pin advanced from 2026-04-02 to
 2026-04-09 to allow cryptography 46.0.7 (CVE-2026-39892, published
 2026-04-08, 7-day quarantine clears 2026-04-15). Sprint 23 schedule
 required the SEC-003 patch to ship inside the sprint window rather
-than slip to a v1.9.1 patch, so the package owner authorized a
+than slip to a v1.9.1 patch, so the maintainer authorized a
 4-day-early quarantine override. Only cryptography is upgraded;
 `uv lock --upgrade-package cryptography` keeps every other package
 at its previous lock entry. The override and rationale are recorded
-in the Sprint 23 session log and the v1.9.0 release manifest.
+in the v1.9.0 release manifest.
 
 2026-04-11 (OWB-S113): pin advanced from 2026-04-09 to 2026-04-12
 to allow himitsubako 0.5.0 (published 2026-04-11). First-party
@@ -48,7 +48,7 @@ was released before this date.
 
 **Mechanical pin bump deferred** — PyPI still serves himitsubako
 0.7.0; v0.8.0/v0.9.0 release workflows are queued at the
-`pypi-release` env gate awaiting operator approval. OWB-S141
+`pypi-release` env gate awaiting maintainer approval. OWB-S141
 filed to bump `himitsubako>=0.7.0` → `>=0.8.0` once PyPI is
 current (non-blocking; v0.7.0 satisfies current callers).
 
@@ -84,7 +84,7 @@ local time, which can land inside the 7-day window.
 2026-11-02) to admit filelock 4.2.1 and virtualenv 21.14.9 (both published
 2026-10-17). The certifi per-package quarantine exception is retired:
 2026.10.19 (published 2026-10-20) is now admitted by the global pin. Its
-"owner-approved" annotation could not be verified.
+"maintainer-approved" annotation could not be verified.
 Deferred: pyasn1 0.6.5 (GHSA-2qm8/fm9c/mm57/9m75) published 2026-10-27,
   clears quarantine 2026-11-03. Advance the pin then.
 2026-11-20 (v1.18.5): pin advanced to 2026-11-13T00:00:00Z (7 days before

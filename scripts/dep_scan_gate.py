@@ -23,11 +23,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
 from open_workspace_builder.security.suppressions_schema import Suppression, load_suppressions
+
+MAX_SUPPRESSION = timedelta(days=180)
 
 
 def evaluate(audit: Any, suppressions: list[Suppression], today: date) -> list[str]:
@@ -48,6 +50,9 @@ def evaluate(audit: Any, suppressions: list[Suppression], today: date) -> list[s
             continue
         if expires < today:
             problems.append(f"{label} expired on {expires}")
+            continue
+        if expires - today > MAX_SUPPRESSION:
+            problems.append(f"{label} expires more than {MAX_SUPPRESSION.days} days from now")
             continue
         active.append(entry)
 

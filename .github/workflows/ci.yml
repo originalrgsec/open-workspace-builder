@@ -39,6 +39,7 @@ jobs:
         uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4 as of 2026-05-02
         with:
           version: "0.13.6"
+          checksum: "f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645"
 
       - name: Set up Python ${{ matrix.python-version }}
         run: uv python install ${{ matrix.python-version }}
@@ -47,16 +48,16 @@ jobs:
         run: uv sync --locked --all-extras
 
       - name: Lint
-        run: uv run ruff check src/ tests/
+        run: uv run --no-sync ruff check src/ tests/
 
       - name: Pyright (basic per DRN-078, budget=40)
         # OWB-S139 AC-4: same script runs locally via pre-commit and in CI
         # so the two environments cannot drift. Budget enforcement lives in
         # scripts/pyright-gate.py; bump requires a new DRN.
-        run: uv run python3 scripts/pyright-gate.py
+        run: uv run --no-sync python3 scripts/pyright-gate.py
 
       - name: Run tests with coverage
-        run: uv run pytest tests/ -x --cov=src/open_workspace_builder --cov-fail-under=80 --cov-report=term-missing
+        run: uv run --no-sync pytest tests/ -x --cov=src/open_workspace_builder --cov-fail-under=80 --cov-report=term-missing
 
   sast:
     runs-on: ubuntu-latest
@@ -67,6 +68,7 @@ jobs:
         uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4 as of 2026-05-02
         with:
           version: "0.13.6"
+          checksum: "f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645"
 
       - name: Install locked Semgrep
         run: uv sync --locked --python 3.12 --extra sast
@@ -104,6 +106,7 @@ jobs:
         uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4 as of 2026-05-02
         with:
           version: "0.13.6"
+          checksum: "f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645"
 
       - name: Install every locked package
         run: uv sync --locked --python 3.12 --all-extras --all-groups
@@ -130,6 +133,7 @@ jobs:
         uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4 as of 2026-05-02
         with:
           version: "0.13.6"
+          checksum: "f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645"
 
       - name: Build package
         run: uv run --locked --python 3.12 --only-group build-tools pyproject-build --no-isolation

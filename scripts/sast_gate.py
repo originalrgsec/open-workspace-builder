@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Decide whether a semgrep JSON report passes (OWB-S161).
 
-Fails on any ERROR finding, on a semgrep error, and when no files were scanned.
+Fails on any ERROR finding, on a semgrep error or warning (a file that could not
+be parsed was not checked), and when no files were scanned.
 
 Usage:
     semgrep --json --output results.json ... src/
@@ -23,7 +24,7 @@ def evaluate(report: Any) -> list[str]:
     problems = [
         f"semgrep error: {e.get('type', 'unknown')}: {str(e.get('message', ''))[:300]}"
         for e in report.get("errors", [])
-        if e.get("level") == "error"
+        if e.get("level") != "info"
     ]
     problems.extend(
         f"{r['check_id']} in {r['path']}:{r['start']['line']}"

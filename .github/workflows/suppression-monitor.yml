@@ -19,6 +19,7 @@ jobs:
         uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4 as of 2026-05-02
         with:
           version: "0.13.6"
+          checksum: "f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645"
 
       - name: Set up Python
         run: uv python install 3.12
@@ -30,7 +31,7 @@ jobs:
         id: check
         continue-on-error: true
         run: |
-          uv run owb audit check-suppressions --format json > suppression-report.json
+          uv run --no-sync owb audit check-suppressions --format json > suppression-report.json
           echo "exit_code=$?" >> $GITHUB_OUTPUT
 
       - name: Create or update issue if fixes available
@@ -38,7 +39,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          REPORT=$(uv run owb audit check-suppressions --format text)
+          REPORT=$(uv run --no-sync owb audit check-suppressions --format text)
           EXISTING=$(gh issue list --label "suppression-review" --state open --json number -q '.[0].number')
           if [ -n "$EXISTING" ]; then
             gh issue comment "$EXISTING" --body "## Weekly Suppression Check — $(date +%Y-%m-%d)

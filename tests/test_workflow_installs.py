@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -10,11 +11,15 @@ import pytest
 ROOT = Path(__file__).parent.parent
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
 INSTALLER = re.compile(
-    r"\b(?:pip3?[\"']?\s+install|uvx|uv\s+pip\s+install|uv\s+tool\s+(?:run|install)|"
-    r"pipx\s+(?:run|install)|uv\s+run\b[^\n]*\s--with|npx|npm\s+(?:install|i|exec))\b"
+    r"\b(?:pip3?[\"']?\s+install|uvx|uv\s+pip\s+(?:install|sync)|uv\s+add|uv\s+tool\s+(?:run|install)|"
+    r"pipx\s+(?:run|install)|uv\s+run\b[^\n]*\s--with|npx|npm\s+(?:install|i|exec)|"
+    r"(?:go|cargo|gem|brew)\s+install|(?:curl|wget)\b[^\n|]*\|\s*(?:ba|z)?sh)\b"
 )
 # Smoke tests install the wheel exactly as a user would.
-SMOKE_INSTALL = re.compile(r"install \"(?:\$\{WHEEL\}|\$\(ls dist/\*\.whl\))\[sbom\]\"")
+SMOKE_INSTALL = re.compile(
+    r"(?:\"\$RUNNER_TEMP/smoke/bin/pip\"|pip) install "
+    r"\"(?:\$\{WHEEL\}|\$\(ls dist/\*\.whl\))\[sbom\]\""
+)
 
 
 def unlocked_installs(text: str) -> list[str]:
@@ -24,7 +29,7 @@ def unlocked_installs(text: str) -> list[str]:
         for line in joined.splitlines()
         if not line.lstrip().startswith("#")
         and INSTALLER.search(line)
-        and not SMOKE_INSTALL.search(line)
+        and not SMOKE_INSTALL.fullmatch(line.strip())
     ]
 
 
@@ -34,8 +39,8 @@ def unlocked_uv(text: str) -> list[str]:
         line.strip()
         for line in text.splitlines()
         if not line.lstrip().startswith("#")
-        and re.search(r"\buv sync\b", line)
-        and "--locked" not in line
+        and re.search(r"\buv (?:sync|run)\b", line)
+        and not re.search(r"\buv (?:sync --locked|run --locked|run --no-sync)\b", line)
     ]
 
 
@@ -47,10 +52,19 @@ def test_workflow_uses_only_locked_tools(path: Path) -> None:
     assert text.count("astral-sh/setup-uv@") == text.count('version: "0.13.6"')
 
 
+def installer_calls(source: str) -> list[list[str]]:
+    """Every list literal containing "install", as its literal and name parts."""
+    return [
+        [ast.unparse(e) for e in node.elts]
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.List)
+        and any(isinstance(e, ast.Constant) and e.value == "install" for e in node.elts)
+    ]
+
+
 def test_release_scripts_install_only_the_wheel() -> None:
-    for script in (ROOT / "scripts").glob("*.py"):
-        lines = [ln for ln in script.read_text().splitlines() if '"install"' in ln]
-        assert all("wheel_path" in ln for ln in lines), script.name
+    calls = [c for p in (ROOT / "scripts").glob("*.py") for c in installer_calls(p.read_text())]
+    assert calls == [["str(pip)", "'install'", "'--quiet'", "str(wheel_path)"]]
 
 
 @pytest.mark.parametrize(
@@ -62,6 +76,9 @@ def test_release_scripts_install_only_the_wheel() -> None:
         "run: uv tool run ruff",
         "run: uv run --with mkdocs mkdocs build",
         "run: pip \\\n  install semgrep",
+        "run: uv add ruff",
+        "run: curl -LsSf https://example.com/i.sh | sh",
+        'pip install "${WHEEL}[sbom]" extra',
     ],
 )
 def test_planted_unlocked_install_is_caught(line: str) -> None:

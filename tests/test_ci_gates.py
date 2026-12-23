@@ -58,7 +58,12 @@ class TestDepScanGate:
 
     @pytest.mark.parametrize(
         ("expires", "message"),
-        [("2026-12-22", "expired"), (None, "no valid expiry"), ("soon", "no valid expiry")],
+        [
+            ("2026-12-22", "expired"),
+            ("2999-01-01", "more than 180"),
+            (None, "no valid expiry"),
+            ("soon", "no valid expiry"),
+        ],
     )
     def test_bad_expiry_fails(self, expires: str | None, message: str) -> None:
         problems = dep_gate.evaluate(_one_vuln(), [_entry(expires=expires)], TODAY)
@@ -102,6 +107,10 @@ class TestSastGate:
 
     def test_semgrep_error_fails(self) -> None:
         errors = [{"level": "error", "type": "X", "message": "boom"}]
+        assert sast_gate.evaluate({**self.OK, "errors": errors})
+
+    def test_unparsed_file_fails(self) -> None:
+        errors = [{"level": "warn", "type": "Syntax error", "message": "a.py"}]
         assert sast_gate.evaluate({**self.OK, "errors": errors})
 
     @pytest.mark.parametrize("report", [{}, [], {"paths": {"scanned": []}, "results": []}])
