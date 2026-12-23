@@ -266,7 +266,7 @@ class TestAuditKnownVulns:
             assert "pkg==1.1" in report.fix_suggestions
 
     def test_pip_audit_not_installed(self) -> None:
-        with patch.dict("sys.modules", {"pip_audit": None}):
+        with patch.dict("sys.modules", {"pip_audit": None, "pip_audit._service.osv": None}):
             with pytest.raises(ImportError, match="pip-audit is required"):
                 audit_known_vulns()
 
@@ -322,9 +322,7 @@ class TestAuditMaliciousCode:
         assert report.flagged[0].rule_name == "code-execution"
 
     @patch("open_workspace_builder.security.dep_audit._run_guarddog")
-    def test_suppressions_filter(
-        self, mock_run: MagicMock, suppressions_file: Path
-    ) -> None:
+    def test_suppressions_filter(self, mock_run: MagicMock, suppressions_file: Path) -> None:
         mock_run.return_value = {
             "shady-links": {
                 "score": 0.3,
@@ -430,9 +428,7 @@ class TestCLIAuditDeps:
     @patch("open_workspace_builder.security.dep_audit.audit_known_vulns")
     def test_vuln_exit_2(self, mock_vulns: MagicMock, runner: CliRunner) -> None:
         finding = VulnFinding("bad", "1.0", "CVE-2026-0001", "1.1", "Bad vulnerability")
-        mock_vulns.return_value = AuditReport(
-            findings=(finding,), skipped=(), fix_suggestions=()
-        )
+        mock_vulns.return_value = AuditReport(findings=(finding,), skipped=(), fix_suggestions=())
         result = runner.invoke(owb, ["audit", "deps"])
         assert result.exit_code == 2
         assert "CVE-2026-0001" in result.output
@@ -457,9 +453,7 @@ class TestCLIAuditDeps:
         assert "pkg==1.1" in result.output
 
     @patch("open_workspace_builder.security.dep_audit.audit_known_vulns")
-    def test_output_file(
-        self, mock_vulns: MagicMock, runner: CliRunner, tmp_path: Path
-    ) -> None:
+    def test_output_file(self, mock_vulns: MagicMock, runner: CliRunner, tmp_path: Path) -> None:
         mock_vulns.return_value = AuditReport(findings=(), skipped=(), fix_suggestions=())
         out = tmp_path / "report.json"
         result = runner.invoke(owb, ["audit", "deps", "--output", str(out)])
@@ -500,7 +494,5 @@ class TestCLIAuditPackage:
     ) -> None:
         mock_vulns.return_value = AuditReport(findings=(), skipped=(), fix_suggestions=())
         mock_gd.return_value = GuardDogReport(flagged=(), clean=("litellm",))
-        result = runner.invoke(
-            owb, ["audit", "package", "litellm", "--version", "1.82.6"]
-        )
+        result = runner.invoke(owb, ["audit", "package", "litellm", "--version", "1.82.6"])
         assert result.exit_code == 0

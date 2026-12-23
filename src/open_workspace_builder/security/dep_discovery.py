@@ -8,9 +8,12 @@ from pathlib import Path
 
 # Standard library module names (Python 3.10+).
 _STDLIB_MODULES: frozenset[str] = (
-    frozenset(sys.stdlib_module_names)
-    if hasattr(sys, "stdlib_module_names")
-    else frozenset()
+    frozenset(sys.stdlib_module_names) if hasattr(sys, "stdlib_module_names") else frozenset()
+)
+
+# "name[extra]==1.2.3", optionally followed by a marker, hash or comment.
+_PIN = re.compile(
+    r"\s*([A-Za-z0-9][\w.-]*)\s*(?:\[[^\]]*\])?\s*===?\s*(\d[\w.!+-]*)\s*(?:[;#\\]|--|$)"
 )
 
 
@@ -35,6 +38,27 @@ def discover_dependencies(path: Path) -> list[str]:
     for child in path.rglob("*.py"):
         packages.update(_parse_imports(child))
     return sorted(packages)
+
+
+def discover_pins(path: Path) -> dict[str, list[str]]:
+    """Return the versions pinned with ``==`` in the same files, by package name."""
+    if path.is_file():
+        files = [path]
+    else:
+        files = [*path.rglob("requirements*.txt"), *path.rglob("pyproject.toml")]
+    pins: dict[str, set[str]] = {}
+    for file in files:
+        if file.name == "pyproject.toml":
+            lines = re.findall(r'"([^"\n]+)"', file.read_text(encoding="utf-8"))
+        elif file.name.startswith("requirements") and file.name.endswith(".txt"):
+            lines = file.read_text(encoding="utf-8").splitlines()
+        else:
+            continue
+        for line in lines:
+            match = _PIN.match(line)
+            if match:
+                pins.setdefault(_normalize(match.group(1)), set()).add(match.group(2))
+    return {name: sorted(versions) for name, versions in sorted(pins.items())}
 
 
 def _discover_from_file(path: Path) -> list[str]:

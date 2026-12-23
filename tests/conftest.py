@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -61,3 +62,19 @@ def sample_yaml_config(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     return config_file
+
+
+@pytest.fixture(autouse=True)
+def no_real_semgrep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let Semgrep find nothing: it is on by default and downloads its rules.
+
+    A test that patches `security.sast.subprocess.run` replaces this answer.
+    """
+    from open_workspace_builder.security import sast
+
+    report = '{"results": [], "errors": [], "paths": {"scanned": ["a.py"]}}'
+    fake = SimpleNamespace(
+        run=lambda *args, **kwargs: SimpleNamespace(stdout=report, stderr="", returncode=0),
+        TimeoutExpired=subprocess.TimeoutExpired,
+    )
+    monkeypatch.setattr(sast, "subprocess", fake)

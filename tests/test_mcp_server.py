@@ -9,6 +9,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from open_workspace_builder.security.dep_audit import (
+    AuditReport,
+    FullAuditReport,
+    GuardDogReport,
+)
+
 
 # ── Import guard ─────────────────────────────────────────────────────────
 
@@ -239,9 +245,9 @@ class TestAuditDepsTool:
             tool_fn = _extract_tool(mock_fmcp, "owb_audit_deps")
 
         with patch("open_workspace_builder.security.dep_audit.run_full_audit") as mock_audit:
-            mock_audit.return_value = MagicMock(
-                vuln_report=MagicMock(findings=(), skipped=(), fix_suggestions=()),
-                guarddog_report=MagicMock(flagged=(), clean=()),
+            mock_audit.return_value = FullAuditReport(
+                vuln_report=AuditReport(findings=(), skipped=(), fix_suggestions=()),
+                guarddog_report=GuardDogReport(flagged=(), clean=()),
             )
 
             result = tool_fn()
@@ -258,9 +264,9 @@ class TestAuditDepsTool:
             tool_fn = _extract_tool(mock_fmcp, "owb_audit_deps")
 
         with patch("open_workspace_builder.security.dep_audit.run_full_audit") as mock_audit:
-            mock_audit.return_value = MagicMock(
-                vuln_report=MagicMock(findings=(), skipped=(), fix_suggestions=()),
-                guarddog_report=MagicMock(flagged=(), clean=()),
+            mock_audit.return_value = FullAuditReport(
+                vuln_report=AuditReport(findings=(), skipped=(), fix_suggestions=()),
+                guarddog_report=GuardDogReport(flagged=(), clean=()),
             )
 
             tool_fn(deep=True, fix=True)
@@ -280,9 +286,9 @@ class TestAuditPackageTool:
             tool_fn = _extract_tool(mock_fmcp, "owb_audit_package")
 
         with patch("open_workspace_builder.security.dep_audit.audit_single_package") as mock_audit:
-            mock_audit.return_value = MagicMock(
-                vuln_report=MagicMock(findings=(), skipped=(), fix_suggestions=()),
-                guarddog_report=MagicMock(flagged=(), clean=()),
+            mock_audit.return_value = FullAuditReport(
+                vuln_report=AuditReport(findings=(), skipped=(), fix_suggestions=()),
+                guarddog_report=GuardDogReport(flagged=(), clean=()),
             )
 
             result = tool_fn(package_name="requests", version="2.31.0")

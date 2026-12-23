@@ -11,9 +11,12 @@ import json
 import os
 import shutil
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
+
+from open_workspace_builder.security.tool_errors import failure_reason
 
 
 @dataclass(frozen=True)
@@ -66,7 +69,7 @@ class GitleaksBackend:
         """Run gitleaks detect on the given path.
 
         Returns (findings, exit_code) where exit_code 0 means clean
-        and 1 means leaks were found.
+        and 1 means leaks were found. Raises RuntimeError if gitleaks failed.
         """
         cmd = [
             self.EXPECTED_BINARY,
@@ -77,16 +80,9 @@ class GitleaksBackend:
             "--report-format",
             "json",
             "--report-path",
-            "/dev/stdout",
+            "-",
         ]
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
-        findings = _parse_gitleaks_json(result.stdout)
-        return findings, result.returncode
+        return _run_scanner(cmd, _parse_gitleaks_json)
 
 
 class GgshieldBackend:
@@ -118,7 +114,7 @@ class GgshieldBackend:
         """Run ggshield secret scan on the given path.
 
         Returns (findings, exit_code) where exit_code 0 means clean
-        and 1 means policy breaks were found.
+        and 1 means policy breaks were found. Raises RuntimeError if ggshield failed.
         """
         cmd = [
             self.EXPECTED_BINARY,
@@ -128,14 +124,7 @@ class GgshieldBackend:
             str(path),
             "--json",
         ]
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
-        findings = _parse_ggshield_json(result.stdout)
-        return findings, result.returncode
+        return _run_scanner(cmd, _parse_ggshield_json)
 
 
 def get_secrets_backend(scanner: str = "gitleaks") -> SecretsBackend:
@@ -158,13 +147,37 @@ def get_secrets_backend(scanner: str = "gitleaks") -> SecretsBackend:
     cls = backends.get(scanner)
     if cls is None:
         raise ValueError(
-            f"Unknown secrets scanner: {scanner!r}. "
-            f"Supported: {', '.join(sorted(backends))}"
+            f"Unknown secrets scanner: {scanner!r}. Supported: {', '.join(sorted(backends))}"
         )
     return cls()
 
 
 # ── Private parsers ─────────────────────────────────────────────────────
+
+
+def _run_scanner(
+    cmd: list[str], parse: Callable[[str], list[SecretFinding]]
+) -> tuple[list[SecretFinding], int]:
+    """Run a scanner. Raise RuntimeError unless its report fits its exit code.
+
+    Both tools exit 0 when clean and 1 when they found something, and gitleaks
+    also exits 1 when it could not run.
+    """
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"{cmd[0]} timed out after 300s") from exc
+
+    findings = parse(result.stdout)
+    try:
+        has_report = isinstance(json.loads(result.stdout), (dict, list))
+    except json.JSONDecodeError:
+        has_report = False
+    clean = result.returncode == 0 and has_report
+    if not clean and not (result.returncode == 1 and findings):
+        reason = failure_reason(result.returncode, result.stderr)
+        raise RuntimeError(f"{cmd[0]} gave no usable report ({reason})")
+    return findings, result.returncode
 
 
 def _parse_gitleaks_json(raw: str) -> list[SecretFinding]:
@@ -196,6 +209,8 @@ def _parse_ggshield_json(raw: str) -> list[SecretFinding]:
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:
+        return []
+    if not isinstance(data, dict):
         return []
     findings: list[SecretFinding] = []
     for scan in data.get("scans", []):

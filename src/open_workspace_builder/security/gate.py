@@ -93,7 +93,8 @@ def _check_pip_audit(
     """Check for known vulnerabilities via pip-audit.
 
     ImportError → skipped (tool not installed; not a security signal).
-    Any other exception → respects ``fail_closed``.
+    Any other exception or a failed lookup → respects ``fail_closed``.
+    Neither installed nor given a version → passes, and says so.
     """
     try:
         from open_workspace_builder.security.dep_audit import _audit_single_vuln
@@ -116,6 +117,16 @@ def _check_pip_audit(
             passed=False,
             details=f"Known vulnerabilities: {vuln_ids}",
         )
+    if report.failed:
+        return _errored_check("pip-audit", RuntimeError("; ".join(report.failed)), fail_closed)
+    if report.not_run:
+        return GateCheck(name="pip-audit", passed=True, details=f"skipped — {report.not_run}")
+    if report.not_looked_up:
+        return GateCheck(
+            name="pip-audit",
+            passed=True,
+            details=f"not looked up — {'; '.join(report.not_looked_up)}; pass --version",
+        )
 
     return GateCheck(
         name="pip-audit",
@@ -127,10 +138,9 @@ def _check_pip_audit(
 def _check_guarddog(package: str, *, fail_closed: bool = True) -> GateCheck:
     """Check for malicious code patterns via guarddog.
 
-    ImportError / FileNotFoundError / RuntimeError → skipped
-    (the dep_audit module treats these as "tool not installed" signals
-    emitted when the guarddog binary is absent).
-    Any other exception → respects ``fail_closed``.
+    ImportError / FileNotFoundError / missing uvx → skipped (tool not installed).
+    Any other exception, a failed scan or a package that PyPI does not
+    have → respects ``fail_closed``.
     """
     try:
         from open_workspace_builder.security.dep_audit import audit_malicious_code
@@ -142,8 +152,8 @@ def _check_guarddog(package: str, *, fail_closed: bool = True) -> GateCheck:
         )
 
     try:
-        report = audit_malicious_code([package])
-    except (RuntimeError, FileNotFoundError):
+        report = audit_malicious_code([package], collect_errors=True)
+    except FileNotFoundError:
         return GateCheck(
             name="guarddog",
             passed=True,
@@ -158,6 +168,17 @@ def _check_guarddog(package: str, *, fail_closed: bool = True) -> GateCheck:
             name="guarddog",
             passed=False,
             details=f"Malicious code indicators: {rules}",
+        )
+    unchecked = report.failed + report.not_looked_up
+    if unchecked:
+        return _errored_check("guarddog", RuntimeError("; ".join(unchecked)), fail_closed)
+    if report.not_run:
+        return GateCheck(name="guarddog", passed=True, details=f"skipped — {report.not_run}")
+    if report.ratings:
+        return GateCheck(
+            name="guarddog",
+            passed=True,
+            details=f"Rated by GuardDog, review it: {'; '.join(report.ratings)}",
         )
 
     return GateCheck(
