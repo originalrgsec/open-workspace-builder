@@ -38,7 +38,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4 as of 2026-05-02
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v4 as of 2026-05-02
         with:
           # On tag-push this is empty and checkout defaults to the
           # pushed tag ref. On workflow_dispatch the input names the
@@ -48,7 +48,7 @@ jobs:
           ref: ${{ inputs.tag || github.ref_name }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4 as of 2026-05-02
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v4 as of 2026-05-02
         with:
           version: "0.13.6"
           checksum: "f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645"
@@ -59,7 +59,7 @@ jobs:
         run: uv run --locked --python 3.12 --only-group build-tools pyproject-build --no-isolation
 
       - name: Upload dist artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4 as of 2026-05-02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v4 as of 2026-05-02
         with:
           name: dist
           path: dist/
@@ -77,12 +77,12 @@ jobs:
     needs: build
     steps:
       - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5 as of 2026-05-02
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v5 as of 2026-05-02
         with:
           python-version: "3.12"
 
       - name: Download dist artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4 as of 2026-05-02
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v4 as of 2026-05-02
         with:
           name: dist
           path: dist/
@@ -103,13 +103,13 @@ jobs:
     environment: pypi
     steps:
       - name: Download dist artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4 as of 2026-05-02
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v4 as of 2026-05-02
         with:
           name: dist
           path: dist/
 
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b  # release/v1 as of 2026-05-02
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # release/v1 as of 2026-05-02
         with:
           # Idempotent replay: `gh workflow run release.yml --ref vX`
           # hits this step with files PyPI already serves. Skip rather
@@ -129,23 +129,23 @@ jobs:
       contents: write
       id-token: write
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4 as of 2026-05-02
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v4 as of 2026-05-02
         with:
           ref: ${{ inputs.tag || github.ref_name }}
 
       - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5 as of 2026-05-02
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v5 as of 2026-05-02
         with:
           python-version: "3.12"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4 as of 2026-05-02
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v4 as of 2026-05-02
         with:
           version: "0.13.6"
           checksum: "f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645"
 
       - name: Download dist artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4 as of 2026-05-02
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v4 as of 2026-05-02
         with:
           name: dist
           path: dist/

@@ -31,12 +31,12 @@ jobs:
       matrix:
         python-version: ["3.12", "3.13"]
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4 as of 2026-05-02
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v4 as of 2026-05-02
         with:
           fetch-depth: 0  # full history needed for SBOM provenance drift check
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4 as of 2026-05-02
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v4 as of 2026-05-02
         with:
           version: "0.13.6"
           checksum: "f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645"
@@ -74,10 +74,10 @@ jobs:
   sast:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4 as of 2026-05-02
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v4 as of 2026-05-02
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4 as of 2026-05-02
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v4 as of 2026-05-02
         with:
           version: "0.13.6"
           checksum: "f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645"
@@ -112,10 +112,10 @@ jobs:
   dep-scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4 as of 2026-05-02
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v4 as of 2026-05-02
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4 as of 2026-05-02
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v4 as of 2026-05-02
         with:
           version: "0.13.6"
           checksum: "f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645"
@@ -139,10 +139,10 @@ jobs:
     # is too late to learn that they are broken.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4 as of 2026-05-02
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v4 as of 2026-05-02
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4 as of 2026-05-02
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v4 as of 2026-05-02
         with:
           version: "0.13.6"
           checksum: "f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645"
