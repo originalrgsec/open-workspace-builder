@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "open-workspace-builder"
-version = "1.18.3"
+version = "1.18.5"
 description = "Scaffold, maintain, and secure AI coding workspaces"
 readme = "README.md"
 license = "MIT"
@@ -137,23 +137,51 @@ line-length = 100
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
+# Tools CI installs. They are locked (with hashes) in uv.lock and subject to the
+# same quarantine as everything else; no workflow may install a tool by name.
+# tests/test_workflow_installs.py enforces this.
+[dependency-groups]
+build-tools = [
+    "build==1.6.1",
+    "setuptools==84.2.1",
+]
+docs = [
+    "mkdocs==1.6.1",
+    "mkdocs-material==9.8.2",
+    "mkdocs-glightbox==0.5.3",
+]
+sbom-tools = [
+    "cyclonedx-python-lib>=9.0,<11",
+]
+
 [tool.uv]
+# 7-day quarantine: nothing published after this instant can be locked. Always
+# an explicit UTC timestamp, because uv reads a bare date as the end of that day
+# in local time. History: docs/contributing/quarantine-history.md.
+# Keep this in pyproject.toml. A uv.toml next to it makes uv warn that the
+# constraints below are ignored, and moving them into uv.toml disables them.
+exclude-newer = "2026-12-15T12:00:00Z"
+# Build backend used when uv builds this project.
+build-constraint-dependencies = ["setuptools==84.2.1"]
+default-groups = []
 # Supply-chain constraints on transitive dependencies (2026-10-21 sweep). Floors are the first
 # release that closes the advisories noted; they prevent a future re-lock
 # from regressing.
 constraint-dependencies = [
     "aiohttp>=3.14.4",            # CVE-2026-111064/111066/69244, GHSA-2g87-pp6c-29x5
     "anyio>=4.14.2",
-    "certifi>=2026.10.19",        # GHSA-6q48-6c7w-9gw2 (quarantine exception, see uv.toml)              # CVE-2026-63374, CVE-2026-64847
+    "bracex>=3.0",                # 3 high, 30+ advisories (2026-12-22)
+    "certifi>=2026.10.19",        # GHSA-6q48-6c7w-9gw2 # CVE-2026-63374, CVE-2026-64847
     "cryptography>=50.0.0",       # CVE-2026-69247/69248/69249, GHSA-537c-gmf6-5ccf
+    "filelock>=4.3.0",            # 2026-11-02 and 2026-12-22 advisories
     "fsspec>=2026.6.0",           # CVE-2026-104851
     "httplib2>=0.32.0",           # CVE-2026-59939
     "idna>=3.15",                 # CVE-2026-45409
     "msgpack>=1.2.1",             # GHSA-6v7p-g79w-8964
     "multidict>=6.9.1",           # CVE-2026-104874
-    "oauthlib>=4.0.0",            # CVE-2026-49264, CVE-2026-49265
+    "oauthlib>=4.0.1",            # CVE-2026-49264/49265, CVE-2026-49272 (GHSA-3jp2-3mrg-2vxc)
     "pip>=26.2",                  # CVE-2026-13346/3219/6357/8643
-    "pyasn1>=0.6.4",              # CVE-2026-59884/59885/59886
+    "pyasn1>=0.6.5",              # CVE-2026-59884/59885/59886, GHSA-2qm8/fm9c/mm57/9m75
     "pydantic-settings>=2.14.2",  # GHSA-4xgf-cpjx-pc3j
     "pygments>=2.20.0",           # CVE-2026-4539
     "pyjwt>=2.15.0",              # CVE-2026-48522..48526, CVE-2026-101917/101918, 102267..102275
@@ -161,5 +189,5 @@ constraint-dependencies = [
     "python-dotenv>=1.2.2",
     "starlette>=1.3.1",           # CVE-2026-48710/48817/48818, CVE-2026-54282/54283
     "urllib3>=2.8.0",             # CVE-2026-97687/97688/97689
-    "virtualenv>=21.14.7",        # CVE-2026-102925/102930/102937/102938, GHSA-vxj4-q4g9-crj7
+    "virtualenv>=21.14.9",        # CVE-2026-102925/102930/102937/102938, GHSA-vxj4-q4g9-crj7, GHSA-c978-59m8-c77v +6 (2026-11-02)
 ]

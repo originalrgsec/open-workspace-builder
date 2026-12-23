@@ -17,7 +17,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **Dependency sweep.** `exclude-newer` advanced to
+- **CI dependency check fails on every known advisory.** `dep-scan` skipped
+  any advisory that had a fix available, so it could not fail on the ones that
+  could be fixed. `scripts/dep_scan_gate.py` now fails on every advisory
+  unless `suppressions.yaml` lists it with a reason and an expiry date.
+  Expired and unused entries also fail.
+- **CI static analysis proves itself.** Each run first scans a file with a
+  known defect and stops if it is not reported. A semgrep error, a file it
+  cannot parse or an empty scan fails.
+- **Build tools are locked.** The build backend, `build`, the site generator,
+  the SBOM library and semgrep come from `uv.lock` with hashes and the 7-day
+  quarantine, not from the newest version on PyPI at release time.
+- **Development lock updated:** bracex 2.6 → 3.3, filelock 4.2.4 → 4.6.1 and
+  build 1.4.2 → 1.6.1.
+  This changes development and CI only. The published package does not carry
+  the lock.
+- **Residual:** two wcmatch advisories (CVE-2026-132276, CVE-2026-141598).
+  The fix is excluded by semgrep's `wcmatch~=8.3` requirement. OWB does not
+  import wcmatch.
+
+### Changed
+
+- `owb audit check-suppressions` reports an entry marked `blocked_by` without
+  exiting 1 until the entry expires. JSON output adds `action_needed`,
+  `blocked_by` and `expires`.
+- The quarantine pin moved from `uv.toml` to `pyproject.toml`.
+
+### Removed
+
+- The GuardDog step in CI. It never ran: its condition was never true on a
+  pull request and its input file does not exist. Locking GuardDog would add
+  12 packages, one of them GPL-licensed. `owb audit deps --deep` still uses it.
+
+## [1.18.5] - 2026-11-20
+
+### Security
+
+- **v1.18.5 dependency patch.** `exclude-newer` advanced to
+  `2026-11-13T00:00:00Z` (7 days before 2026-11-20). No quarantine
+  override used.
+  - **oauthlib** floor `>=4.0.1` (CVE-2026-49272 / GHSA-3jp2-3mrg-2vxc).
+    4.0.0 → 4.0.1. Published 2026-10-31; quarantine cleared 2026-11-07.
+  - **pyasn1** floor `>=0.6.5` (GHSA-2qm8-x737-gmw5, GHSA-fm9c-5rcf-2q5p,
+    GHSA-mm57-4v3p-rchx, GHSA-9m75-vc3g-4x39). 0.6.4 → 0.6.5. Published
+    2026-10-27; quarantine cleared 2026-11-03 (deferred from v1.18.4).
+- **Residual:** pyjwt CVE-2026-103001 / PYSEC-2026-4146 still has no fixed
+  release. Locked at 2.15.1 (latest).
+
+## [1.18.4] - 2026-11-02
+
+### Security
+
+- **v1.18.4 dependency patch.** `exclude-newer` advanced to
+  `2026-10-26T00:00:00Z` (7 days before 2026-11-02). No quarantine
+  override used.
+  - **filelock** floor `>=4.2.1` (GHSA-v4x8-3wr5-3wq8, GHSA-9vhv-jxww-xfm5,
+    GHSA-567q-5qvw-pf92, GHSA-j8f7-rjxc-mr56, GHSA-8mx5-7m5m-r77g,
+    GHSA-69hj-f68j-2879, GHSA-rfpc-qcw5-3pc4, GHSA-cwqr-hh33-gh44,
+    GHSA-fq56-3cx3-fjxp). Major bump 3.25.2 → 4.2.4; full suite passes.
+  - **virtualenv** floor `>=21.14.9` (GHSA-c978-59m8-c77v,
+    GHSA-494p-63j8-28p3, GHSA-6w3r-xr62-4xcp, GHSA-qmx5-4p3x-wvqf,
+    GHSA-fc2g-4w5p-6whm, GHSA-cx28-75q4-x26q, GHSA-394h-qwmc-48pf).
+    21.14.7 → 21.14.13.
+  - **certifi quarantine exception retired.** The per-package
+    `exclude-newer-package` override added in the 2026-10-21 sweep is
+    removed; certifi 2026.10.19 is now admitted by the global pin. The
+    override's "owner-approved" annotation could not be verified.
+- **Deferred:** pyasn1 0.6.5 (GHSA-2qm8-x737-gmw5, GHSA-fm9c-5rcf-2q5p,
+  GHSA-mm57-4v3p-rchx, GHSA-9m75-vc3g-4x39) was published 2026-10-27 and
+  clears quarantine on 2026-11-03. Locked at 0.6.4.
+- **Residual:** pyjwt CVE-2026-103001 / PYSEC-2026-4146 has no fixed
+  release. Locked at 2.15.1 (latest).
+
+- **Dependency sweep (PRs #23-#26, merged 2026-10-21).** `exclude-newer` advanced to
   `2026-10-14T00:00:00Z` (explicit UTC; a bare date resolved to the end
   of the day in local time). Closes 84 of 85 open advisories in
   `uv.lock` across aiohttp, anyio, cryptography, fsspec, httplib2, idna,
@@ -1570,7 +1642,9 @@ See [release manifest](docs/releases/v0.6.0.md) for full details.
 - ECC upstream update workflow with fetch, diff, scan, accept/reject
 - 253 tests
 
-[Unreleased]: https://github.com/originalrgsec/open-workspace-builder/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/originalrgsec/open-workspace-builder/compare/v1.18.5...HEAD
+[1.18.5]: https://github.com/originalrgsec/open-workspace-builder/compare/v1.18.4...v1.18.5
+[1.18.4]: https://github.com/originalrgsec/open-workspace-builder/compare/v1.18.3...v1.18.4
 [0.5.0]: https://github.com/originalrgsec/open-workspace-builder/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/originalrgsec/open-workspace-builder/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/originalrgsec/open-workspace-builder/compare/v0.2.0...v0.3.0

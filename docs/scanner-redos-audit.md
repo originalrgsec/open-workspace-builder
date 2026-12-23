@@ -126,12 +126,12 @@ New test file `tests/security/test_patterns_redos.py` covers:
 
 ## Related
 
-- Sprint 31 story [OWB-S136](../../projects/Open Source/open-workspace-builder/stories/OWB-S136-code-review-scrub.md)
+- Sprint 31 story OWB-S136
   HIGH-3 finding (LLM JSON ReDoS) — fixed in-sprint with
   `_llm_json._MAX_FENCE_INPUT = 131 072` and input-length caps on the
   fence matcher. OWB-SEC-006 generalises the lens to the scanner
   pattern registry.
-- Sprint 10 story [OWB-S071](../../projects/Open Source/open-workspace-builder/stories/)
+- Sprint 10 story OWB-S071
   (pattern coverage) — this audit extends S071 by adding safety to
   the detection layer.
 - Cross-project: no equivalent story in himitsubako (single-pattern
