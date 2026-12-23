@@ -30,10 +30,14 @@ _COPIED_FROM = re.compile(r"\s{0,4}(?:(?:await|String|str|bytes)\b[\s(]{0,4})?([
 _NAME = re.compile(r"[A-Za-z_]\w*")
 _EXECUTE = re.compile(
     r"(?:(?<![\w.])|(?<=\)\.)|(?<=rocess\.)|(?<=\bcp\.)|(?<=\bos\.)|(?<=\bvm\.))"
-    r"(?:eval|exec|execSync|execFile|execFileSync|spawn|spawnSync|Function|system|popen|"
-    r"Popen|run|call|check_call|check_output|runInThisContext|runInNewContext|iex|"
-    r"Invoke-Expression)\b[\s(]([^\n]{0,200})"
+    r"(?:(?:eval|exec|system|iex|Invoke-Expression)\b[\s(]|"
+    r"(?:execSync|execFile|execFileSync|spawn|spawnSync|Function|popen|Popen|run|call|"
+    r"check_call|check_output|runInThisContext|runInNewContext)\s{0,4}\()([^\n]{0,400})"
 )
+_BRACKET_OR_NEWLINE = re.compile(r"[()\[\]{}\n]")
+_OPENING = {")": "(", "]": "[", "}": "{"}
+_UNFINISHED_LINE = re.compile(r"(\\|=[ \t]{0,20})\r?\n")
+_MAX_CALL_CHARS = 1000
 _CHILD_PROCESS = re.compile(
     r"\bchild_process\b|\bsubprocess\.(?:run|call|Popen|check_\w{1,10})\b|"
     r"\bos\.(?:system|popen)\(|\bBun\.spawn|\bDeno\.Command\b|\bStart-Process\b"
@@ -75,6 +79,46 @@ def _line(content: str, offset: int) -> int:
     return content.count("\n", 0, offset) + 1
 
 
+def _join_calls(content: str) -> str:
+    """Put a call or value split over lines on one line, keeping every position.
+
+    A newline becomes a space where the closest open bracket is "(" or "[", so
+    statements inside a block stay apart. An unclosed bracket has effect for
+    a limited distance only.
+    """
+    joined = list(content)
+    open_brackets: list[tuple[str, int]] = []
+    counts = {"(": 0, "[": 0, "{": 0}
+    for match in _BRACKET_OR_NEWLINE.finditer(content):
+        char, position = match.group(), match.start()
+        if char == "\n":
+            if open_brackets:
+                bracket, opened = open_brackets[-1]
+                if bracket != "{" and position - opened <= _MAX_CALL_CHARS:
+                    joined[position] = " "
+        elif char in counts:
+            open_brackets.append((char, position))
+            counts[char] += 1
+        elif counts[_OPENING[char]]:
+            closed = ""
+            while closed != _OPENING[char]:
+                closed = open_brackets.pop()[0]
+                counts[closed] -= 1
+    return _UNFINISHED_LINE.sub(
+        lambda m: m.group(1).replace("\\", " ").ljust(len(m.group())), "".join(joined)
+    )
+
+
+def _call_argument(text: str) -> str:
+    """The part of *text* before the call that it starts inside of is closed."""
+    depth = 1
+    for position, char in enumerate(text):
+        depth += (char == "(") - (char == ")")
+        if depth == 0:
+            return text[:position]
+    return text
+
+
 def _decoded_names(content: str) -> set[str]:
     """Names that hold a decoded value, directly or copied from one that does."""
     assignments = [(m.group(1), m.group(2)) for m in _ASSIGNMENT.finditer(content)]
@@ -89,20 +133,27 @@ def _decoded_names(content: str) -> set[str]:
 
 def _check_script(content: str) -> list[ScanFlag]:
     flags: list[ScanFlag] = []
-    decoded = _decoded_names(content)
-    if decoded:
-        for match in _EXECUTE.finditer(content):
-            used = decoded & set(_NAME.findall(match.group(1)))
+    joined = _join_calls(content)
+    if _DECODES.search(joined):
+        decoded = _decoded_names(joined)
+        for match in _EXECUTE.finditer(joined):
+            argument = match.group(1)
+            used = decoded & set(_NAME.findall(argument))
             if used:
-                flags.append(
-                    _flag(
-                        "critical",
-                        _line(content, match.start()),
-                        f"executes decoded value {sorted(used)[0]!r}",
-                        "Script decodes a hidden value and executes it",
-                    )
+                evidence = f"executes decoded value {sorted(used)[0]!r}"
+            elif not argument.startswith("=") and _DECODES.search(_call_argument(argument)):
+                evidence = "decodes a value inside the call that executes it"
+            else:
+                continue
+            flags.append(
+                _flag(
+                    "critical",
+                    _line(content, match.start()),
+                    evidence,
+                    "Script decodes a hidden value and executes it",
                 )
-                break
+            )
+            break
     child, network = _CHILD_PROCESS.search(content), _NETWORK.search(content)
     if child and network:
         flags.append(

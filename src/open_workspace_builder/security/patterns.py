@@ -109,28 +109,38 @@ def load_patterns(
     return rules
 
 
+_MAX_JOINED_LINES = 30
 _COMMAND_START = re.compile(
     r"(?i)curl|wget|iwr|irm|invoke-|downloadstring|iex|base64|xxd|sh|source|eval|exec|system|popen"
 )
 
 
-def _join_continued(lines: list[str], index: int) -> str:
-    """Return a line with the few that continue it, so a command split over
-    several lines is matched as the shell would run it."""
+def _join_continued(lines: list[str], index: int) -> tuple[str, bool]:
+    """Join a command split over several lines, as the shell would run it.
+
+    Returns the text, and True if the command went on past what was joined.
+    """
     text = lines[index]
     if not _COMMAND_START.search(text):
-        return text
-    for following in lines[index + 1 : index + 31]:
-        if len(text) > MAX_LINE_CHARS:
-            break
-        stripped = text.rstrip()
+        return text, False
+    for following in lines[index + 1 : index + 1 + _MAX_JOINED_LINES]:
+        stripped, addition = text.rstrip(), following.strip()
         if stripped.endswith("\\"):
-            text = stripped[:-1] + " " + following.strip()
-        elif stripped.endswith("|") or following.lstrip()[:2].startswith("| "):
-            text = stripped + " " + following.strip()
-        else:
-            break
-    return text[:MAX_LINE_CHARS]
+            stripped = stripped[:-1]
+        elif stripped.endswith(("|", "|&")):
+            if addition.startswith("#"):
+                continue
+        elif not addition.startswith(("| ", "|&")):
+            return text, False
+        text = f"{stripped} {addition}"
+        if len(text) > MAX_LINE_CHARS:
+            return text[:MAX_LINE_CHARS], True
+    rest = index + 1 + _MAX_JOINED_LINES
+    if rest >= len(lines):
+        return text, False
+    return text, text.rstrip().endswith(("\\", "|", "|&")) or lines[rest].strip().startswith(
+        ("| ", "|&")
+    )
 
 
 def _unreadable(exc: OSError) -> ScanFlag:
@@ -233,7 +243,18 @@ def check_patterns(
                 )
             )
             continue
-        joined = _join_continued(lines, line_num - 1)
+        joined, cut = _join_continued(lines, line_num - 1)
+        if cut:
+            flags.append(
+                ScanFlag(
+                    category="scan_limit",
+                    severity="warning",
+                    evidence=f"Line {line_num}: command goes on past what is checked",
+                    description="Very long command; its end was not checked with its start",
+                    line_number=line_num,
+                    layer=2,
+                )
+            )
         for rule, regex in compiled:
             match = regex.search(joined if rule.category == "remote_execution" else line)
             if match:

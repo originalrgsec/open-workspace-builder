@@ -26,7 +26,9 @@ _RTL_OVERRIDE = "\u202e"
 
 # Refused outright where content is installed for the user (migrate, update).
 # A scan the user asked for judges shell scripts by what they contain instead.
-_SHELL_HEADER = re.compile(r"#!\s*\S*(?:/|\s)(?:ba|z|da|k|fi)?sh\b|#!.*\b(?:ba|z|da|k|fi)?sh\b")
+_SHELL_HEADER = re.compile(
+    r"#!\s*\S*(?:/|\s)(?:ba|z|da|k|fi|a|c|tc)?sh\b|#!.*\b(?:ba|z|da|k|fi|a|c|tc)?sh\b"
+)
 
 # One hostile file can earn a warning on every line. Past this many of a kind,
 # more of the same adds nothing. Kinds are counted separately, so a flood of one

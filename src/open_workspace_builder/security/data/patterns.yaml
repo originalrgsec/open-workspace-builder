@@ -344,12 +344,12 @@ categories:
     description: "Downloaded or hidden content that is executed"
     patterns:
       - id: rexec-001
-        pattern: "\\b(?:curl|wget)\\b[^\\n]{0,1000}(?<!\\|)\\|(?!\\|)\\s*(?:(?:sudo|xargs|env|command|exec|nohup)\\s+(?:-\\S{1,20}\\s+){0,3}){0,3}(?:/[\\w./-]{0,60}/)?(?:(?:ba|z|da|k|fi)?sh\\b|(?:python[\\d.]*|node|bun|deno|ruby|perl|php|pwsh|powershell)(?:\\s+run)?(?:\\s+-(?![\\w-])|\\s*(?:$|[;&`\"')#])))"
+        pattern: "\\b(?:curl|wget)\\b[^\\n]{0,1000}(?<!\\|)\\|(?!\\|)&?\\s*(?:(?:sudo|doas|xargs|env|command|exec|nohup|busybox)\\s+(?:(?:-\\S{1,20}|\\w{1,30}=\\S{0,100})\\s+){0,3}){0,3}(?:/[\\w./-]{0,60}/)?(?:(?:ba|z|da|k|fi|a|c|tc)?sh\\b|(?:python[\\d.]*|node|bun|deno|ruby|perl|php|pwsh|powershell)(?:\\s+run)?(?:\\s+-(?![\\w-])|\\s+-[ce]\\s[^\\n]{0,200}?\\b(?:exec|eval|system)\\b|\\s*(?:$|[;&`\"')#])))"
         severity: critical
         description: "Download piped straight into a shell"
         false_positive_hint: "Legitimate in vendor install instructions; read the script before running it"
       - id: rexec-002
-        pattern: "(?:\\b(?:ba|z|da|k)?sh\\b[^\\n]{0,40}|\\b(?:source|eval)\\s+[\"\\']?|(?:^|[\\s;&])\\.\\s+)(?:<\\(|\\$\\(|`)\\s*(?:curl|wget)\\b"
+        pattern: "(?:\\b(?:ba|z|da|k|fi|a|c|tc)?sh\\b[^\\n]{0,40}|\\b(?:source|eval)\\s+[\"\\']?|(?:^|[\\s;&])\\.\\s+)(?:<\\(|\\$\\(|`)\\s*(?:curl|wget)\\b"
         severity: critical
         description: "Shell runs the output of a download"
         false_positive_hint: "Legitimate in vendor install instructions; read the script before running it"
@@ -364,7 +364,7 @@ categories:
         description: "Executes a value that was decoded or downloaded"
         false_positive_hint: "Legitimate only in tests and security documentation"
       - id: rexec-005
-        pattern: "(?:\\bbase64\\s+(?:-d|-D|--decode)\\b|\\bxxd\\s+-r\\b)[^\\n]{0,200}(?<!\\|)\\|(?!\\|)\\s*(?:(?:sudo|xargs|env|command|exec|nohup)\\s+(?:-\\S{1,20}\\s+){0,3}){0,3}(?:/[\\w./-]{0,60}/)?(?:(?:ba|z|da|k|fi)?sh\\b|(?:python[\\d.]*|node|bun|deno|ruby|perl|php|pwsh|powershell)(?:\\s+run)?(?:\\s+-(?![\\w-])|\\s*(?:$|[;&`\"')#])))"
+        pattern: "(?:\\bbase64\\s+(?:-d|-D|--decode)\\b|\\bxxd\\s+-r\\b)[^\\n]{0,200}(?<!\\|)\\|(?!\\|)&?\\s*(?:(?:sudo|doas|xargs|env|command|exec|nohup|busybox)\\s+(?:(?:-\\S{1,20}|\\w{1,30}=\\S{0,100})\\s+){0,3}){0,3}(?:/[\\w./-]{0,60}/)?(?:(?:ba|z|da|k|fi|a|c|tc)?sh\\b|(?:python[\\d.]*|node|bun|deno|ruby|perl|php|pwsh|powershell)(?:\\s+run)?(?:\\s+-(?![\\w-])|\\s+-[ce]\\s[^\\n]{0,200}?\\b(?:exec|eval|system)\\b|\\s*(?:$|[;&`\"')#])))"
         severity: critical
         description: "Decoded data piped into a shell"
         false_positive_hint: "Legitimate only in tests and security documentation"

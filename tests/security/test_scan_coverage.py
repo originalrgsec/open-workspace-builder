@@ -125,6 +125,14 @@ class TestLinks:
             v.file_path for v in report.verdicts if v.verdict == "malicious"
         }
 
+    def test_link_to_a_special_file_is_reported(self, folder: Path) -> None:
+        _write(folder / "ok.md")
+        os.mkfifo(folder / "pipe")
+        (folder / "SKILL.md").symlink_to("pipe")
+        result, report = _scan(folder)
+        assert result.exit_code == 1
+        assert "SKILL.md" in {Path(s["path"]).name for s in report["skipped"]}
+
     def test_special_file_is_reported(self, folder: Path) -> None:
         _write(folder / "ok.md")
         os.mkfifo(folder / "SKILL.md")

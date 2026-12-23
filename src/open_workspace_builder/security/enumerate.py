@@ -165,7 +165,9 @@ def _record_link(path: Path, root: Path, result: Enumeration) -> None:
     except (OSError, RuntimeError):
         result.skipped.append(SkippedFile(str(path), "broken symbolic link"))
         return
-    if target.is_relative_to(root):
+    if target.is_relative_to(root) and not (target.is_file() or target.is_dir()):
+        result.skipped.append(SkippedFile(str(path), "symbolic link to a special file"))
+    elif target.is_relative_to(root):
         result.linked.append(SkippedFile(str(path), "symbolic link inside the folder"))
         if target.is_file():
             result.links.append((path, target))
