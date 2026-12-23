@@ -24,7 +24,7 @@ Phase 1 is fully operational. This is the standard OWB experience:
 - **Supply chain scanning**: `owb audit deps` and `owb audit package` scan dependencies
 - **Stage tracking**: `owb stage status` and `owb stage promote` manage workspace maturity progression
 - **Pre-commit hooks and secrets scanning**: `owb init` deploys `.pre-commit-config.yaml` with gitleaks and ruff hooks
-- **Package quarantine and pin advancement**: 7-day quarantine via `uv.toml`, `owb audit pins` checks for stale pins
+- **Package quarantine and pin advancement**: 7-day quarantine via `exclude-newer` in `pyproject.toml`, `owb audit pins` checks for stale pins
 - **Pre-install SCA gate**: `owb audit package` blocks installation of packages that fail health or license checks
 - **Trivy multi-ecosystem scanning**: `owb audit deps` uses Trivy for vulnerability scanning across Python, Node, Go, and Rust ecosystems
 - **Baseline metrics collection**: `owb metrics baseline` captures workspace health snapshots for trend tracking

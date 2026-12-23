@@ -501,9 +501,9 @@ Risk scoring follows NIST SP 800-30 Rev. 1. Each identified threat is rated on l
 ### M-025: Package Quarantine (7-Day Window)
 
 - **Threat(s) addressed:** T-028
-- **Description:** A 7-day quarantine period is enforced on all package installations via `uv.toml exclude-newer`. No package version published within the last 7 days can enter the lock file. `owb audit pins` checks for safe pin advancements where both current and candidate versions exceed the quarantine window. Emergency bypasses are logged to `.owb/quarantine-bypasses.jsonl`.
+- **Description:** A 7-day quarantine period is enforced on all package installations via `exclude-newer` in `pyproject.toml`. No package version published within the last 7 days can enter the lock file. `owb audit pins` checks for safe pin advancements where both current and candidate versions exceed the quarantine window. Emergency bypasses are logged to `.owb/quarantine-bypasses.jsonl`.
 - **NIST 800-53 Control:** SA-12 Supply Chain Protection, CM-7 Least Functionality
-- **Implementation:** `security/quarantine.py`, `uv.toml`, `cli.py` (owb audit pins)
+- **Implementation:** `security/quarantine.py`, `pyproject.toml`, `cli.py` (owb audit pins)
 - **Status:** implemented
 - **Residual risk:** Attacks that persist undetected beyond 7 days will bypass the quarantine. The pre-install gate (M-026) and dependency scanning (M-019, M-020) provide compensating coverage.
 

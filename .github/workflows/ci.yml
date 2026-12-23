@@ -59,6 +59,18 @@ jobs:
       - name: Run tests with coverage
         run: uv run --no-sync pytest tests/ -x --cov=src/open_workspace_builder --cov-fail-under=80 --cov-report=term-missing
 
+      - name: Dependency gate against the live npm registry
+        # The other gate tests use a stored reply. This one asks npm itself,
+        # compares the option tables with the installed tools, and runs the hook
+        # on the oldest Python it supports (macOS ships 3.9).
+        env:
+          OWB_LIVE_REGISTRY: "1"
+        run: |
+          uv python install 3.9
+          OWB_HOOK_PYTHON="$(uv python find --no-project 3.9)"
+          export OWB_HOOK_PYTHON
+          uv run --no-sync pytest tests/hooks -k "live_registry or works_alone or option_tables" -v
+
   sast:
     runs-on: ubuntu-latest
     steps:

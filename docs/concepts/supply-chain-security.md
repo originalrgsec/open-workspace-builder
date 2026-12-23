@@ -15,7 +15,7 @@ Both surfaces are scanned before content enters the workspace. The principle is 
 
 ### Package quarantine
 
-OWB enforces a 7-day quarantine on newly published packages via `uv.toml` configuration (`exclude-newer`). The `owb audit pins` command checks pinned dependencies against PyPI publication dates and identifies packages that have aged past the quarantine window and are safe to advance.
+OWB enforces a 7-day quarantine on newly published packages via `exclude-newer` in `pyproject.toml`. The `owb audit pins` command checks pinned dependencies against PyPI publication dates and identifies packages that have aged past the quarantine window and are safe to advance.
 
 This protects against supply chain attacks that rely on compromised packages being installed quickly before the community detects the compromise. The March 2026 litellm incident (versions 1.82.7 and 1.82.8 compromised within hours of publication) is the concrete example that drove this feature.
 
@@ -29,6 +29,23 @@ Before any package is installed, `owb audit package <name>` runs:
 - **OSS health check** — evaluates maintenance cadence, bus factor, security posture, and community health
 
 An inline policy rule in the workspace instructs the AI coding assistant to run this gate before any `pip install` or `uv add` command.
+
+### Dependency gate for AI assistants
+
+OWB ships `dependency-gate.py`, a hook that an AI coding assistant runs before each shell command. It is a single file that needs only Python 3.9 or later. OWB does not install it: copy it and register it yourself, as the header of the file shows.
+
+It reads the command as a shell would and blocks:
+
+- **an install or a one-off run** (`pip`, `uv`, `pipx`, `npm`, `pnpm`, `yarn`, `bun`, `npx`, `bunx`, `uvx` and similar) of a package with a license that is not allowed, or published less than 7 days ago
+- **a package from a repository or URL,** unless you list it as first-party
+- **an install from another package index or registry,** unless you list its host in `ALLOWED_INDEX_HOSTS`
+- **a command line tool that installs agent skills,** such as `npx skills add`
+- **a download, clone or copy into the skill folder** of Claude Code, Codex, Cursor, Gemini or `~/.agents`
+- **what it cannot check:** a requirement file that cannot be read, an unknown option before the name of a tool, more than 500 packages at once, and checks that take too long or fail
+
+A tool that the project already has in `node_modules`, or at the exact version in its lock file, runs without a check.
+
+**What it cannot see:** package names in variables, strings built for `eval`, encoded commands, aliases, scripts that install something themselves, text piped into a shell, updates of what is already installed, package managers that it does not know, changes that an agent makes to `node_modules`, a lock file or the gate's own cache, and files written by tools other than the shell. For `cargo`, `go` and `brew` it only prints a reminder. It is a guard against mistakes and careless agents, not a sandbox.
 
 ### Secrets scanning
 

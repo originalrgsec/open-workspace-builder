@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.20.0] - 2026-12-22
+
+**If you use the dependency-gate hook, copy the new version over your installed
+one.** Upgrading the package does not change an installed copy. Keep your own
+entries in `FIRST_PARTY_PACKAGES`, and set the hook's timeout to 60 seconds.
+
+### Added
+
+- **Dependency gate: commands that run a package at once are checked.** `npx`,
+  `bunx`, `npm exec`, `pnpm dlx`, `yarn dlx`, `uvx`, `uv tool run`,
+  `uv run --with`, `pipx run` and `npm create`. A tool that the project already
+  has runs without a check. A `uvx` tool that passed is not checked again for 24
+  hours.
+- **Dependency gate: agent skills.** Command line tools that install skills are
+  blocked, and so is a download, clone or copy into a skill folder. The message
+  says how to import a skill by hand.
+- `FIRST_PARTY_SOURCES`, for repositories that may be installed from directly.
+- The supply-chain policy covers agent skills, and release-age limits for npm
+  and bun.
+
+### Changed
+
+- **Dependency gate: packages from a repository or URL are blocked** unless listed
+  as first-party. They were skipped without a message.
+- **Dependency gate: `pip install -r <file>` and `uv pip sync <file>` check the
+  packages in the file.** A file that cannot be read, that holds something other
+  than requirements, or whose name does not end in `.txt`, `.in`, `.lock` or
+  `.pip` is blocked.
+- **Dependency gate: other package indexes are blocked.** This covers options such
+  as `--index-url` and `--registry`, and variables such as `PIP_INDEX_URL`. Add a
+  host that you trust to `ALLOWED_INDEX_HOSTS`.
+- **Dependency gate: an unknown option before the name of a tool is blocked**, for
+  runners such as `npx` and `uvx`, because it could hide which tool runs.
+- **Dependency gate: an error inside the gate, or more than 500 packages in one
+  command, blocks the command.**
+- **Dependency gate: lookups stop after 40 seconds, and the whole run after 50. The
+  command is then blocked.**
+- The supply-chain policy sets the uv release-age limit in each project. It no
+  longer recommends a global `uv.toml`, which makes `uv sync --locked` fail in
+  projects that were locked without it.
+- The supply-chain policy requires a full 40-character SHA for reusable workflows.
+
+### Fixed
+
+- **Dependency gate: spacing, paths and wrappers no longer hide an install.**
+  `true&&pip install x`, `/usr/bin/pip install x`, `pip --quiet install x`,
+  `sudo`, `env` and `bash -c` are recognized.
+- **Dependency gate: text that mentions an install is not one.** `echo`, search
+  patterns, commit messages, heredocs and the line after an install no longer
+  cause a check.
+
 ## [1.19.0] - 2026-12-22
 
 **Upgrade and scan again.** `owb security scan` and the MCP tool

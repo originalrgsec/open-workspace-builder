@@ -5,6 +5,23 @@ consecutive open-workspace-builder releases. Downstream consumers
 (claude-workspace-builder and any future packages depending on OWB)
 read this file to absorb breaking changes in their next sprint.
 
+## v1.19.0 → v1.20.0
+
+### Added: `open_workspace_builder.security.install_commands`
+
+`inspect_command(command, cwd=None, home=None)` returns an `Inspection` with the
+packages, sources, package indexes and denials that a shell command implies. It runs nothing and uses
+no network.
+
+### Behavior changed: bundled `dependency-gate.py`
+
+It blocks more commands; see the release notes. `PackageSpec` has two new fields with
+defaults, `runner` and `cwd`. `INSTALL_VERBS`, `SHELL_TERMINATORS` and
+`FLAGS_WITH_VALUE` are gone.
+
+**Consumer impact:** a package that distributes its own copy of the hook has to update
+that copy.
+
 ## v1.18.5 → v1.19.0
 
 ### Behavior changed: `Scanner.scan_directory` and `Scanner.scan_package`
