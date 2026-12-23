@@ -37,6 +37,10 @@ theme:
   icon:
     repo: fontawesome/brands/github
 
+# index.md is the home page; README.md is for readers browsing on GitHub.
+exclude_docs: |
+  /README.md
+
 plugins:
   - search
   - glightbox:
@@ -105,6 +109,7 @@ nav:
     - SBOM Operations: howto-sbom.md
   - Contributing:
     - Release Process: contributing/release-process.md
+    - Quarantine Pin History: contributing/quarantine-history.md
   - Reference:
     - CLI Commands: reference/cli.md
     - Lifecycle and Agents: reference/lifecycle.md

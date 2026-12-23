@@ -1926,8 +1926,14 @@ def check_suppressions(registry: str | None, fmt: str) -> None:
     Queries the OSV API for each entry in the suppression registry.
     Exit code 0 = no fixes available (all suppressions still valid).
     Exit code 1 = at least one fix available (action needed).
+
+    An entry marked ``blocked_by`` has a fix that cannot be installed yet. It
+    is reported but does not count as action needed until it expires.
     """
-    from open_workspace_builder.security.suppression_monitor import check_all_suppressions
+    from open_workspace_builder.security.suppression_monitor import (
+        check_all_suppressions,
+        needs_action,
+    )
 
     registry_path = Path(registry) if registry else None
 
@@ -1937,7 +1943,7 @@ def check_suppressions(registry: str | None, fmt: str) -> None:
         click.echo(f"Error: {exc}")
         sys.exit(1)
 
-    fixes_available = sum(1 for s in statuses if s.fix_available)
+    fixes_available = sum(1 for s in statuses if needs_action(s))
 
     if fmt == "json":
         data = [
@@ -1950,6 +1956,9 @@ def check_suppressions(registry: str | None, fmt: str) -> None:
                 "current_version": s.current_version,
                 "days_suppressed": s.days_suppressed,
                 "error": s.error,
+                "action_needed": needs_action(s),
+                "blocked_by": s.suppression.blocked_by,
+                "expires": s.suppression.expires,
             }
             for s in statuses
         ]
@@ -1963,7 +1972,11 @@ def check_suppressions(registry: str | None, fmt: str) -> None:
                 if s.suppression.pinned_version
                 else "unpinned"
             )
-            if s.fix_available:
+            if s.fix_available and not needs_action(s):
+                status_str = (
+                    f"FIX BLOCKED until {s.suppression.expires}: {s.suppression.blocked_by}"
+                )
+            elif s.fix_available:
                 status_str = f"FIX AVAILABLE: {s.fixed_version}"
             elif s.error:
                 status_str = f"ERROR: {s.error}"
@@ -1973,7 +1986,7 @@ def check_suppressions(registry: str | None, fmt: str) -> None:
                 f"{s.suppression.cve} | {s.suppression.package} | {pinned} "
                 f"| {status_str} | {s.days_suppressed} day(s) suppressed"
             )
-            if s.fix_available:
+            if needs_action(s):
                 click.echo(
                     f"  → Action: upgrade {s.suppression.package} to >={s.fixed_version}, "
                     f"remove {s.suppression.ci_flag or s.suppression.cve} from CI"
