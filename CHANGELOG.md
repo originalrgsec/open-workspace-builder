@@ -55,6 +55,8 @@ entries in the allowlists.
   files were missing.
 - **`vault-audit` works on macOS** (#18). It also follows symbolic links and
   compares the projects in `_bootstrap.md` with the folders.
+- **`vault-pii-audit --json` masks secrets in the `context` field.** It printed the
+  whole line before.
 - Dependency gate: `pnpm dlx -p <package> <command>` is no longer blocked by
   mistake, and `bunx -c` no longer passes unchecked.
 - Dependency gate: the 50-second limit covers the whole run on Windows too.

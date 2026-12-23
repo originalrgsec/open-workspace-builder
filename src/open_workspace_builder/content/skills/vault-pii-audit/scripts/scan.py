@@ -264,6 +264,17 @@ class Profile:
         )
 
 
+def mask_line(line: str) -> str:
+    """The line with every match of every pattern masked, so output holds no secret."""
+    spans = sorted(m.span() for p in PATTERNS for m in p.regex.finditer(line))
+    shown, end = "", 0
+    for start, stop in spans:
+        if start >= end:
+            shown += line[end:start] + "***"
+        end = max(end, stop)
+    return shown + line[end:]
+
+
 @dataclass(frozen=True)
 class Finding:
     file: str
@@ -286,7 +297,7 @@ class Finding:
             "pattern": self.pattern_name,
             "category": self.category,
             "masked": self.masked_text(),
-            "context": self.context_line.strip()[:120],
+            "context": mask_line(self.context_line).strip()[:120],
         }
 
 

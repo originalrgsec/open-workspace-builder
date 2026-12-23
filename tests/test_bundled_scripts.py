@@ -80,6 +80,18 @@ class TestPiiScan:
         assert "No PII" in scan(*full, tmp_path / "memory").stdout
 
 
+def test_scan_output_holds_no_secret(tmp_path: Path) -> None:
+    secret = "Xk9vQ2mLw8"
+    note = tmp_path / "a.md"
+    note.write_text(f"see postgres://u:{secret}@db.example-corp.io/x and password={secret}\n")
+    result = scan("--mode", "session", "--vault-root", tmp_path, "--json", "--files", note)
+    findings = json.loads(result.stdout)
+    assert {"url_with_credentials", "connection_string_password"} <= {
+        f["pattern"] for f in findings
+    }
+    assert secret not in result.stdout and "see postgres" in findings[0]["context"]
+
+
 @pytest.fixture
 def health() -> ModuleType:
     spec = importlib.util.spec_from_file_location("health_check", HEALTH)
