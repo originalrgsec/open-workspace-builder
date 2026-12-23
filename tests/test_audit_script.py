@@ -391,7 +391,8 @@ class TestSymlinks:
             (vault / "research/back").symlink_to("../code")
         result = _run_audit(vault)
         assert result.returncode == 2, result.stdout
-        assert "code/self" in result.stdout
+        # GNU find names a loop on stderr; with BSD find the script does it.
+        assert "code/self" in result.stdout + result.stderr
 
 
 class TestBootstrapProjects:
