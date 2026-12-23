@@ -19,7 +19,7 @@
 :   The divergence between a workspace's current state and its reference configuration. `owb diff` detects drift; `owb migrate` resolves it. `owb security drift` specifically detects changes to directive files that could indicate tampering.
 
 **Pattern Registry**
-:   OWB's extensible catalog of known attack signatures used by the security scanner. Ships with 58 patterns across 12 categories. Users can add custom patterns.
+:   OWB's extensible catalog of known attack signatures used by the security scanner. Ships with 63 patterns across 13 categories. Users can add custom patterns.
 
 **Trust Tier**
 :   A classification (T0 through T3) assigned to content sources based on their security scan history and reputation. Higher tiers receive less scrutiny; lower tiers require full scanning on every update.

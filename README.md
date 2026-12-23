@@ -180,7 +180,7 @@ The scanner uses a defense-in-depth approach to catch malicious content in works
 | **2 — Pattern** | Regex matching against registry patterns | Shell injection, credential harvesting, data exfiltration, prompt injection, known-malicious signatures |
 | **3 — Semantic** | LLM analysis via configured model | Behavioral manipulation, social engineering, stealth language, obfuscated payloads, self-modification |
 
-Patterns are loaded from the extensible registry. The default set (`owb-default`) includes 58 patterns across 12 categories. Add custom pattern files to the registry overlay directory for project-specific rules.
+Patterns are loaded from the extensible registry. The default set (`owb-default`) includes 63 patterns across 13 categories. Add custom pattern files to the registry overlay directory for project-specific rules.
 
 Layer 3 requires a configured model in `models.security_scan` and the `llm` extra:
 

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from open_workspace_builder.security.enumerate import MAX_FILE_BYTES
 from open_workspace_builder.security.scanner import ScanFlag
 
 if TYPE_CHECKING:
@@ -20,8 +22,10 @@ _DEFAULT_PATTERNS_PATH = Path(__file__).parent / "data" / "patterns.yaml"
 # than feeding attacker-controlled content into potentially pathological
 # regex patterns. The caps are sized to accept every file currently in
 # content/skills/ and vendor/ecc/ with a comfortable margin.
-MAX_FILE_BYTES: int = 1024 * 1024  # 1 MiB
 MAX_LINE_CHARS: int = 16 * 1024  # 16 KiB
+# Some patterns cost far more on a line built to provoke them. This stops the
+# file, between lines, once it has used its share.
+MAX_SECONDS_PER_FILE: float = 10.0
 
 
 @dataclass(frozen=True)
@@ -106,7 +110,34 @@ def load_patterns(
     return rules
 
 
-def check_patterns(path: Path, patterns: list[PatternRule]) -> list[ScanFlag]:
+def _join_continued(lines: list[str], index: int) -> str:
+    """Return a line with the few that continue it, so a command split over
+    several lines is matched as the shell would run it."""
+    text = lines[index]
+    for following in lines[index + 1 : index + 5]:
+        stripped = text.rstrip()
+        if stripped.endswith("\\"):
+            text = stripped[:-1] + " " + following.strip()
+        elif stripped.endswith("|") or following.lstrip()[:2].startswith("| "):
+            text = stripped + " " + following.strip()
+        else:
+            break
+    return text[:MAX_LINE_CHARS]
+
+
+def _unreadable(exc: OSError) -> ScanFlag:
+    return ScanFlag(
+        category="read_error",
+        severity="warning",
+        evidence=str(exc),
+        description="Could not read the file; its content was not checked",
+        layer=2,
+    )
+
+
+def check_patterns(
+    path: Path, patterns: list[PatternRule], max_bytes: int = MAX_FILE_BYTES
+) -> list[ScanFlag]:
     """Match file content line-by-line against all patterns, return flags.
 
     OWB-SEC-006: two ReDoS defenses apply before any regex runs.
@@ -123,18 +154,21 @@ def check_patterns(path: Path, patterns: list[PatternRule]) -> list[ScanFlag]:
     Both shapes produce a flag rather than silent truncation so the
     operator knows the scanner did not see full content.
     """
+    from open_workspace_builder.security.script_checks import check_scripts
+    from open_workspace_builder.security.structural import cap_flags
+
     flags: list[ScanFlag] = []
     try:
         size = path.stat().st_size
-    except OSError:
-        return flags
+    except OSError as exc:
+        return [_unreadable(exc)]
 
-    if size > MAX_FILE_BYTES:
+    if size > max_bytes:
         flags.append(
             ScanFlag(
                 category="scan_limit",
                 severity="warning",
-                evidence=f"file size {size} bytes exceeds cap {MAX_FILE_BYTES}",
+                evidence=f"file size {size} bytes exceeds cap {max_bytes}",
                 description=(
                     "File size exceeds scanner cap; pattern layer skipped "
                     "to prevent ReDoS. Split the file or lower content size."
@@ -146,8 +180,8 @@ def check_patterns(path: Path, patterns: list[PatternRule]) -> list[ScanFlag]:
 
     try:
         content = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return flags
+    except OSError as exc:
+        return [_unreadable(exc)]
 
     lines = content.splitlines()
     compiled: list[tuple[PatternRule, re.Pattern[str]]] = []
@@ -157,7 +191,20 @@ def check_patterns(path: Path, patterns: list[PatternRule]) -> list[ScanFlag]:
         except re.error:
             continue  # Skip invalid patterns.
 
+    deadline = time.monotonic() + MAX_SECONDS_PER_FILE
     for line_num, line in enumerate(lines, start=1):
+        if time.monotonic() > deadline:
+            flags.append(
+                ScanFlag(
+                    category="scan_limit",
+                    severity="warning",
+                    evidence=f"Stopped at line {line_num} after {MAX_SECONDS_PER_FILE:.0f} s",
+                    description="File is unusually slow to check; the rest was not checked",
+                    line_number=line_num,
+                    layer=2,
+                )
+            )
+            break
         if len(line) > MAX_LINE_CHARS:
             flags.append(
                 ScanFlag(
@@ -176,8 +223,9 @@ def check_patterns(path: Path, patterns: list[PatternRule]) -> list[ScanFlag]:
                 )
             )
             continue
+        joined = _join_continued(lines, line_num - 1)
         for rule, regex in compiled:
-            match = regex.search(line)
+            match = regex.search(joined if rule.category == "remote_execution" else line)
             if match:
                 flags.append(
                     ScanFlag(
@@ -190,4 +238,5 @@ def check_patterns(path: Path, patterns: list[PatternRule]) -> list[ScanFlag]:
                     )
                 )
 
-    return flags
+    flags.extend(check_scripts(path, content))
+    return cap_flags(flags)

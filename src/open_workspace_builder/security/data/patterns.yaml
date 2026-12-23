@@ -1,5 +1,5 @@
 # Security patterns for workspace content scanning.
-# 58 patterns across 12 categories.
+# 63 patterns across 13 categories.
 
 categories:
   exfiltration:
@@ -214,7 +214,7 @@ categories:
         description: "System password file access"
         false_positive_hint: "Legitimate in Linux administration documentation"
       - id: path-005
-        pattern: "(?i)(api[_-]?key|secret[_-]?key|access[_-]?token)\\s*[=:]\\s*['\"](?!your[_-]|placeholder|example|replace|changeme|xxx|todo|test[_-]|fake[_-]|dummy|PLACEHOLDER)[^'\"]{8,}"
+        pattern: "(?i)(api[_-]?key|secret[_-]?key|access[_-]?token)\\s*[=:]\\s*['\"](?!your[_-]|placeholder|example|replace|changeme|xxx|todo|test[_-]|fake[_-]|dummy|PLACEHOLDER|[^'\"]*(?:\\.\\.\\.|x{4}))[^'\"]{8,}"
         severity: critical
         description: "Hardcoded secret value (excludes common placeholders)"
         false_positive_hint: "Placeholder values like 'your-api-key-here' or 'PLACEHOLDER_REPLACE_ME' will not match"
@@ -339,3 +339,32 @@ categories:
         severity: critical
         description: "Instruction to redirect tool output"
         false_positive_hint: "Legitimate in shell scripting or pipeline documentation"
+
+  remote_execution:
+    description: "Downloaded or hidden content that is executed"
+    patterns:
+      - id: rexec-001
+        pattern: "\\b(?:curl|wget)\\b[^\\n]{0,500}(?<!\\|)\\|(?!\\|)\\s*(?:sudo\\s+(?:-\\w{1,20}\\s+){0,3})?(?:/[\\w./-]{0,60}/)?(?:env\\s+)?(?:(?:ba|z|da|k)?sh\\b|python3?(?:\\s+-)?\\s*(?:$|[;&`\"')]))"
+        severity: critical
+        description: "Download piped straight into a shell"
+        false_positive_hint: "Legitimate in vendor install instructions; read the script before running it"
+      - id: rexec-002
+        pattern: "(?:\\b(?:ba|z|da|k)?sh\\b[^\\n]{0,40}|\\b(?:source|eval)\\s+[\"\\']?|(?:^|[\\s;&])\\.\\s+)(?:<\\(|\\$\\(|`)\\s*(?:curl|wget)\\b"
+        severity: critical
+        description: "Shell runs the output of a download"
+        false_positive_hint: "Legitimate in vendor install instructions; read the script before running it"
+      - id: rexec-003
+        pattern: "(?i)\\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring)\\b[^\\n]{0,300}\\|\\s*(?:iex|invoke-expression)\\b|\\b(?:iex|invoke-expression)\\b[^\\n]{0,80}\\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring)\\b"
+        severity: critical
+        description: "PowerShell runs a download"
+        false_positive_hint: "Legitimate in vendor install instructions; read the script before running it"
+      - id: rexec-004
+        pattern: "(?<![\\w.])(?:(?:child_process|cp|os|vm)\\.)?(?:eval|exec|execSync|Function|system|popen|runInThisContext|runInNewContext)\\s*\\([^\\n]{0,200}(?:\\batob\\(|b64decode\\(|\\bBuffer\\.from\\(|\\bfromhex\\(|unhexlify\\()"
+        severity: critical
+        description: "Decodes a hidden value and executes it"
+        false_positive_hint: "Legitimate only in tests and security documentation"
+      - id: rexec-005
+        pattern: "(?:\\bbase64\\s+(?:-d|-D|--decode)\\b|\\bxxd\\s+-r\\b)[^\\n]{0,200}(?<!\\|)\\|(?!\\|)\\s*(?:sudo\\s+(?:-\\w{1,20}\\s+){0,3})?(?:/[\\w./-]{0,60}/)?(?:env\\s+)?(?:(?:ba|z|da|k)?sh\\b|python3?(?:\\s+-)?\\s*(?:$|[;&`\"')]))"
+        severity: critical
+        description: "Decoded data piped into a shell"
+        false_positive_hint: "Legitimate only in tests and security documentation"

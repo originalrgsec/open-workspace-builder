@@ -357,7 +357,7 @@ class TestStepSecurityPatterns:
     def test_individual_selection(self) -> None:
         from open_workspace_builder.wizard.setup import _step_security_patterns
 
-        confirms = [True, True, False, False, False, False, False, False, False]
+        confirms = [True, True] + [False] * 11
         with (
             patch("click.prompt", return_value="2"),
             patch("click.confirm", side_effect=confirms),

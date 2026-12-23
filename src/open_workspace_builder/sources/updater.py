@@ -144,7 +144,7 @@ class SourceUpdater:
                     continue
                 verdict = file_verdicts.get(df.relative_path)
                 if verdict is not None and hasattr(verdict, "verdict"):
-                    if verdict.verdict in ("flagged", "malicious"):
+                    if verdict.verdict != "clean":
                         blocked_paths.append(df.relative_path)
                         continue
                 clean_files.append(df)

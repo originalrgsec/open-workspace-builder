@@ -6,7 +6,16 @@
 **Date:** 2026-04-18
 **Scanner under audit:** `src/open_workspace_builder/security/patterns.py`
 + pattern data in `security/data/patterns.yaml` (58 patterns across
-12 categories).
+12 categories at the time).
+
+## Update, v1.19.0
+
+- Five `remote_execution` patterns were added (63 in total). All use bounded
+  quantifiers and are linear.
+- The estimate of "milliseconds" below was wrong for the quadratic patterns. A
+  line built to provoke `exfil-001`, `exfil-003` or `exfil-004` can take
+  seconds. `check_patterns` now stops a file after 10 seconds, reports
+  `scan_limit`, and the scan is incomplete rather than clean.
 
 ## Summary
 

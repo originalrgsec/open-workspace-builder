@@ -45,12 +45,14 @@ class ConfirmationRequired:
 
 def _confirmation_response(message: str, action: str, **params: Any) -> dict[str, Any]:
     """Build a confirmation-required response dict."""
-    return asdict(ConfirmationRequired(
-        requires_confirmation=True,
-        message=message,
-        action=action,
-        parameters=params,
-    ))
+    return asdict(
+        ConfirmationRequired(
+            requires_confirmation=True,
+            message=message,
+            action=action,
+            parameters=params,
+        )
+    )
 
 
 # ── Serializers ──────────────────────────────────────────────────────────
@@ -81,6 +83,9 @@ def _serialize_scan_report(report: Any) -> dict[str, Any]:
         "directory": report.directory,
         "verdicts": [_serialize_scan_verdict(v) for v in report.verdicts],
         "summary": dict(report.summary),
+        "files_checked": report.files_checked,
+        "out_of_scope": report.out_of_scope,
+        "skipped": [{"path": s.path, "reason": s.reason} for s in report.skipped],
     }
 
 
@@ -166,9 +171,7 @@ def create_server() -> FastMCP:
             item_count = _count_scannable_items(target)
             if item_count >= BATCH_CONFIRM_THRESHOLD and not confirmed:
                 return _confirmation_response(
-                    message=(
-                        f"Scanning {item_count} items. This may take a moment. Proceed?"
-                    ),
+                    message=(f"Scanning {item_count} items. This may take a moment. Proceed?"),
                     action="owb_security_scan",
                     path=path,
                     layers=list(effective_layers),
@@ -176,13 +179,14 @@ def create_server() -> FastMCP:
                     include_sast=include_sast,
                 )
 
-        from open_workspace_builder.security.scanner import Scanner
+        from open_workspace_builder.security.scanner import Scanner, is_incomplete
 
         scanner = Scanner(layers=effective_layers)
         target = Path(path)
 
         if target.is_file():
-            verdict = scanner.scan_file(target)
+            verdict = scanner.scan_file(target, allow_scripts=True)
+            incomplete = is_incomplete(verdict)
             result: dict[str, Any] = {
                 "type": "file_scan",
                 **_serialize_scan_verdict(verdict),
@@ -190,6 +194,14 @@ def create_server() -> FastMCP:
         else:
             report = scanner.scan_directory(target)
             result = {"type": "directory_scan", **_serialize_scan_report(report)}
+            incomplete = report.incomplete
+
+        result["incomplete"] = incomplete
+        if incomplete:
+            result["error"] = (
+                "Some content was not checked, or there was nothing to check. "
+                "This is not a clean result."
+            )
 
         # Note L3 availability if not used
         if 3 not in effective_layers:
@@ -280,7 +292,9 @@ def _count_scannable_items(target: Path) -> int:
     """Count the number of files that would be scanned in a path."""
     if target.is_file():
         return 1
-    return sum(1 for f in target.glob("*.md") if f.is_file())
+    from open_workspace_builder.security.enumerate import enumerate_files
+
+    return len(enumerate_files(target).files)
 
 
 def _find_policy_file(project_path: str) -> Path | None:

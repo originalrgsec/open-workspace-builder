@@ -199,7 +199,7 @@ def migrate_workspace(
             if not trusted:
                 # Security scan the reference file
                 verdict = _scan_file(scanner, ref_file)
-                if verdict.verdict in ("flagged", "malicious"):
+                if verdict.verdict != "clean":
                     security_flags.append(verdict)
                     action = MigrateAction(
                         path=gap.path,

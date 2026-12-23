@@ -10,7 +10,7 @@ The first layer validates file properties without reading content. It catches bi
 
 ### Layer 2: Pattern Matching
 
-The second layer applies regex patterns against file content. The default pattern set (`owb-default`) includes 58 patterns organized across 9 categories: shell injection, credential harvesting, data exfiltration, prompt injection, privilege escalation, persistence mechanisms, evasion techniques, known-malicious signatures, and steganography indicators.
+The second layer applies regex patterns against file content. The default pattern set (`owb-default`) includes 63 patterns organized across 9 categories: shell injection, credential harvesting, data exfiltration, prompt injection, privilege escalation, persistence mechanisms, evasion techniques, known-malicious signatures, and steganography indicators.
 
 Patterns are loaded from an extensible registry. You can add project-specific pattern files to the registry overlay directory for custom detection rules.
 

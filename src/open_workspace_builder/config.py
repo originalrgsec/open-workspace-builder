@@ -161,6 +161,12 @@ class SecurityConfig:
     trusted_upstream_urls: tuple[str, ...] = ("https://github.com/affaan-m/everything-claude-code",)
     fail_closed: bool = True
     http_max_bytes: int = 1_048_576
+    # Ceilings for one directory scan. Reaching one makes the scan incomplete.
+    scan_max_file_bytes: int = 1_048_576
+    scan_max_files: int = 5_000
+    scan_max_total_bytes: int = 104_857_600
+    scan_max_semantic_files: int = 100
+    scan_max_semantic_bytes: int = 1_048_576
 
 
 @dataclass(frozen=True)

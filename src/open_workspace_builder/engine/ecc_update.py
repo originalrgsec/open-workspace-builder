@@ -319,8 +319,12 @@ def run_update(
             scan_details: list[str] = []
             if review.verdict is not None:
                 verdict = review.verdict
-                if hasattr(verdict, "verdict"):
-                    if verdict.verdict == "malicious":
+                from open_workspace_builder.security.scanner import ScanVerdict, is_incomplete
+
+                if isinstance(verdict, ScanVerdict):
+                    # A file that was not fully checked is refused like a
+                    # malicious one, never let through with a warning.
+                    if verdict.verdict == "malicious" or is_incomplete(verdict):
                         is_malicious = True
                     elif verdict.verdict == "flagged":
                         is_flagged = True
