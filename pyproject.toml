@@ -87,7 +87,7 @@ sast = [
 mcp = [
     # >=1.30.0 closes CVE-2026-52869/52870/59950/59951; <2 avoids an
     # unreviewed major-version API change.
-    "mcp>=1.30.0,<2",
+    "mcp>=1.30.0,<3",
 ]
 sheets = [
     "google-api-python-client>=2.0",
