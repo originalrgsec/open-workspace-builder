@@ -11,10 +11,10 @@ _STDLIB_MODULES: frozenset[str] = (
     frozenset(sys.stdlib_module_names) if hasattr(sys, "stdlib_module_names") else frozenset()
 )
 
-# "name[extra]==1.2.3", optionally followed by a marker, hash or comment.
-_PIN = re.compile(
-    r"\s*([A-Za-z0-9][\w.-]*)\s*(?:\[[^\]]*\])?\s*===?\s*(\d[\w.!+-]*)\s*(?:[;#\\]|--|$)"
-)
+# What may follow "name[extra]==1.2.3": a marker, comment, line continuation or hash.
+_AFTER_PIN = re.compile(r"[;#\\]|\s--")
+_PIN_NAME = re.compile(r"([A-Za-z0-9][\w.-]*)\s*(?:\[[^\]]*\])?")
+_PIN_VERSION = re.compile(r"\d[\w.!+-]*")
 
 
 def discover_dependencies(path: Path) -> list[str]:
@@ -55,10 +55,18 @@ def discover_pins(path: Path) -> dict[str, list[str]]:
         else:
             continue
         for line in lines:
-            match = _PIN.match(line)
-            if match:
-                pins.setdefault(_normalize(match.group(1)), set()).add(match.group(2))
+            pin = _exact_pin(line)
+            if pin:
+                pins.setdefault(_normalize(pin[0]), set()).add(pin[1])
     return {name: sorted(versions) for name, versions in sorted(pins.items())}
+
+
+def _exact_pin(line: str) -> tuple[str, str] | None:
+    """Return the name and version of ``name==version``. Takes linear time on any line."""
+    left, _, right = _AFTER_PIN.split(line, maxsplit=1)[0].partition("==")
+    name = _PIN_NAME.fullmatch(left.strip())
+    version = _PIN_VERSION.fullmatch(right.removeprefix("=").strip())
+    return (name.group(1), version.group()) if name and version else None
 
 
 def _discover_from_file(path: Path) -> list[str]:

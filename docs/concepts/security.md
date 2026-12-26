@@ -86,6 +86,8 @@ OWB integrates pre-commit secrets detection to prevent credentials from entering
 
 The secrets scanner hooks into pre-commit to block commits containing detected secrets. On-demand scanning is available via `owb security secrets`.
 
+gitleaks follows a `.gitleaks.toml` in the scanned folder, which can turn rules off, and does not open archives. A clean result for an untrusted folder does not prove that it holds no secrets.
+
 The active backend is controlled by the `security.secrets_scanner` config key (default: `gitleaks`).
 
 ## Trivy Integration
@@ -94,7 +96,7 @@ The active backend is controlled by the `security.secrets_scanner` config key (d
 
 Trivy is pinned to **v0.69.3**. Versions 0.69.4 through 0.69.6 are blocked due to CVE-2026-33634, a supply-chain compromise affecting those releases. OWB enforces this version constraint automatically and will refuse to run a blocked version.
 
-On-demand scanning is available via `owb security trivy`.
+On-demand scanning is available via `owb security trivy`. Trivy reports nothing, and OWB says "OK", for a lock file that Trivy cannot parse.
 
 ## Package Quarantine
 

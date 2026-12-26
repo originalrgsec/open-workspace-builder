@@ -138,7 +138,9 @@ def scan_filesystem(
         raw = json.loads(result.stdout)
     except json.JSONDecodeError:
         raw = None
-    if result.returncode != 0 or not isinstance(raw, dict):
+    # Trivy leaves out "Results" if it found nothing to check, never the schema version.
+    is_report = isinstance(raw, dict) and ("SchemaVersion" in raw or "Results" in raw)
+    if result.returncode != 0 or not is_report:
         reason = failure_reason(result.returncode, getattr(result, "stderr", ""))
         raise RuntimeError(f"Trivy scan failed ({reason})")
     findings = parse_trivy_json(raw)

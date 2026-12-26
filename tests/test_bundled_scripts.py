@@ -92,6 +92,35 @@ def test_scan_output_holds_no_secret(tmp_path: Path) -> None:
     assert secret not in result.stdout and "see postgres" in findings[0]["context"]
 
 
+@pytest.mark.parametrize(
+    ("line", "secret"),
+    [
+        (
+            "-----BEGIN RSA PRIVATE KEY----- MIIEowIBAAKCAQEA -----END RSA PRIVATE KEY-----",
+            "MIIEow",
+        ),
+        ('password: "correct horse battery"', "horse"),
+        ("pwd = ab12cd34ef", "4ef"),
+        ("sk-" + "a1B2" * 6 + "_tailOfTheKey", "tailOf"),
+        ("Bearer " + "a1B2" * 6 + "+tail/OfTheKey==", "tail"),
+        ("sk-ant-api03-" + "a1B2" * 6 + "_tailOfTheKey", "tailOf"),
+        ("sk-proj-" + "a1B2" * 3 + "_-" + "a1B2" * 3, "a1B2"),
+        ('{"password": "correcthorse"}', "correct"),
+        ("redis://:" + "hunter2x@localhost:6379", "hunter2x"),
+        ("https://" + "tokenPart" * 100 + "@git.example.com", "tokenPart"),
+    ],
+)
+def test_scan_output_holds_nothing_after_a_secret(tmp_path: Path, line: str, secret: str) -> None:
+    note = tmp_path / "a.md"
+    note.write_text(f"mail jo@corp-mail.io, then {line} end\n")
+    for flags in (["--json"], []):
+        done = scan("--mode", "session", "--vault-root", tmp_path, *flags, "--files", note)
+        assert secret not in done.stdout + done.stderr
+        assert "jo@corp-mail.io" not in done.stdout
+    # The text before the secret is still shown, to find the place.
+    assert "then" in done.stdout or "a.md" in done.stdout
+
+
 @pytest.fixture
 def health() -> ModuleType:
     spec = importlib.util.spec_from_file_location("health_check", HEALTH)

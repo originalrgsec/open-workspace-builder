@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -16,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from open_workspace_builder.security.tool_errors import failure_reason
+from open_workspace_builder.security.tool_errors import failure_reason, one_line
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,14 @@ class SecretFinding:
     rule_id: str
     description: str
     match: str  # redacted snippet
+
+
+class IncompleteSecretsScan(RuntimeError):
+    """The scanner finished but did not read every file. ``findings`` holds what it found."""
+
+    def __init__(self, message: str, findings: list[SecretFinding]) -> None:
+        super().__init__(message)
+        self.findings = findings
 
 
 class SecretsBackend(Protocol):
@@ -46,6 +55,8 @@ class GitleaksBackend:
     """Default secrets scanner — shells out to gitleaks."""
 
     EXPECTED_BINARY = "gitleaks"
+    # Older versions write the report, with the secrets, to a file named "-".
+    MINIMUM_VERSION = (8, 21, 3)
 
     def is_available(self) -> bool:
         """Return True if the gitleaks binary is on PATH."""
@@ -69,8 +80,17 @@ class GitleaksBackend:
         """Run gitleaks detect on the given path.
 
         Returns (findings, exit_code) where exit_code 0 means clean
-        and 1 means leaks were found. Raises RuntimeError if gitleaks failed.
+        and 1 means leaks were found. Raises RuntimeError if gitleaks failed or is
+        too old, and IncompleteSecretsScan if it skipped a file.
         """
+        try:
+            version = self.version() or ""
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("gitleaks version timed out") from exc
+        number = re.match(r"v?(\d+)\.(\d+)\.(\d+)", version)
+        if number and tuple(map(int, number.groups())) < self.MINIMUM_VERSION:
+            minimum = ".".join(map(str, self.MINIMUM_VERSION))
+            raise RuntimeError(f"gitleaks {number.group()} is too old; use {minimum} or later")
         cmd = [
             self.EXPECTED_BINARY,
             "detect",
@@ -82,7 +102,7 @@ class GitleaksBackend:
             "--report-path",
             "-",
         ]
-        return _run_scanner(cmd, _parse_gitleaks_json)
+        return _run_scanner(cmd, _parse_gitleaks_json, list)
 
 
 class GgshieldBackend:
@@ -124,7 +144,7 @@ class GgshieldBackend:
             str(path),
             "--json",
         ]
-        return _run_scanner(cmd, _parse_ggshield_json)
+        return _run_scanner(cmd, _parse_ggshield_json, dict)
 
 
 def get_secrets_backend(scanner: str = "gitleaks") -> SecretsBackend:
@@ -155,8 +175,13 @@ def get_secrets_backend(scanner: str = "gitleaks") -> SecretsBackend:
 # ── Private parsers ─────────────────────────────────────────────────────
 
 
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+# How gitleaks says that it left something out. "WRN leaks found" is not a gap.
+_GAP = re.compile(r"\bERR\b|\bWRN (?:skipping|issue reading)\b")
+
+
 def _run_scanner(
-    cmd: list[str], parse: Callable[[str], list[SecretFinding]]
+    cmd: list[str], parse: Callable[[str], list[SecretFinding]], report_type: type
 ) -> tuple[list[SecretFinding], int]:
     """Run a scanner. Raise RuntimeError unless its report fits its exit code.
 
@@ -170,13 +195,19 @@ def _run_scanner(
 
     findings = parse(result.stdout)
     try:
-        has_report = isinstance(json.loads(result.stdout), (dict, list))
+        has_report = isinstance(json.loads(result.stdout), report_type)
     except json.JSONDecodeError:
         has_report = False
     clean = result.returncode == 0 and has_report
     if not clean and not (result.returncode == 1 and findings):
         reason = failure_reason(result.returncode, result.stderr)
         raise RuntimeError(f"{cmd[0]} gave no usable report ({reason})")
+    if cmd[0] == GitleaksBackend.EXPECTED_BINARY:
+        gaps = [x for x in _ANSI.sub("", str(result.stderr or "")).splitlines() if _GAP.search(x)]
+        if gaps:
+            more = f" (and {len(gaps) - 1} more)" if len(gaps) > 1 else ""
+            message = f"gitleaks did not read everything: {one_line(gaps[0])}{more}"
+            raise IncompleteSecretsScan(message, findings)
     return findings, result.returncode
 
 

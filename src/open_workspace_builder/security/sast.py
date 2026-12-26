@@ -117,7 +117,7 @@ def run_semgrep(
     except json.JSONDecodeError:
         raw = None
     reason = failure_reason(result.returncode, result.stderr)
-    if not isinstance(raw, dict):
+    if not isinstance(raw, dict) or not isinstance(raw.get("runs" if sarif else "results"), list):
         raise RuntimeError(f"semgrep gave no report ({reason})")
 
     if sarif:
@@ -126,7 +126,8 @@ def run_semgrep(
         return result.stdout
 
     report = _parse_semgrep_json(raw)
-    if report.failed is None and result.returncode not in (0, 1):
+    completed = result.returncode == 0 or (result.returncode == 1 and report.findings)
+    if report.failed is None and not completed:
         detail = one_line("; ".join(report.errors)) or reason
         return replace(report, failed=f"semgrep did not complete: {detail}")
     return report

@@ -1062,7 +1062,10 @@ def _run_sast_scan(target: Path) -> dict:
 
 def _run_secrets_scan(target: Path, config: "Config") -> dict:
     """Run secrets scanning and return JSON-compatible dict."""
-    from open_workspace_builder.security.secrets_scanner import get_secrets_backend
+    from open_workspace_builder.security.secrets_scanner import (
+        IncompleteSecretsScan,
+        get_secrets_backend,
+    )
 
     scanner_name = config.security.secrets_scanner
     click.echo(f"\n--- Secrets: Running {scanner_name} on {target} ---")
@@ -1078,6 +1081,9 @@ def _run_secrets_scan(target: Path, config: "Config") -> dict:
 
     try:
         findings, _exit_code = backend.scan_path(target)
+        gaps: list[str] = []
+    except IncompleteSecretsScan as exc:
+        findings, gaps = exc.findings, [str(exc)]
     except RuntimeError as exc:
         return {
             "findings": [],
@@ -1100,10 +1106,10 @@ def _run_secrets_scan(target: Path, config: "Config") -> dict:
         click.echo(f"\n[SECRETS] {len(findings)} finding(s):")
         for f in findings:
             click.echo(f"  [{f.rule_id}] {f.file}:{f.line} — {f.description}")
-    else:
+    elif not gaps:
         click.echo("\n[SECRETS-OK] No secrets found.")
 
-    return {"findings": findings_data, "scanner": scanner_name, **_unchecked()}
+    return {"findings": findings_data, "scanner": scanner_name, **_unchecked(failed=gaps)}
 
 
 def _secrets_unavailable(scanner_name: str) -> str:
@@ -1343,7 +1349,10 @@ def security_secrets(
     config_path: str | None,
 ) -> None:
     """Scan for hardcoded secrets and credentials."""
-    from open_workspace_builder.security.secrets_scanner import get_secrets_backend
+    from open_workspace_builder.security.secrets_scanner import (
+        IncompleteSecretsScan,
+        get_secrets_backend,
+    )
 
     config = load_config(config_path, cli_name=ctx.obj.get("cli_name"))
 
@@ -1361,6 +1370,10 @@ def security_secrets(
     target = Path(path)
     try:
         findings, _exit_code = backend.scan_path(target)
+        incomplete = False
+    except IncompleteSecretsScan as exc:
+        findings, incomplete = exc.findings, True
+        click.echo(f"Error: {exc}", err=True)
     except RuntimeError as exc:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
@@ -1382,10 +1395,10 @@ def security_secrets(
             click.echo(f"[SECRETS] {len(findings)} finding(s):")
             for f in findings:
                 click.echo(f"  [{f.rule_id}] {f.file}:{f.line} — {f.description}")
-        else:
+        elif not incomplete:
             click.echo("[SECRETS-OK] No secrets found.")
 
-    sys.exit(2 if findings else 0)
+    sys.exit(2 if findings else int(incomplete))
 
 
 # ── owb security trivy ──────────────────────────────────────────────────────

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -97,12 +98,23 @@ class TestSemgrep:
     @pytest.mark.parametrize("sarif", [False, True])
     @pytest.mark.parametrize(
         "result",
-        [proc(""), proc("", 1, TRACEBACK), proc("", 2, TRACEBACK), proc("not json"), proc("[]")],
+        [
+            proc(""),
+            proc("", 1, TRACEBACK),
+            proc("", 2, TRACEBACK),
+            proc("not json"),
+            proc("[]"),
+            proc("{}"),
+        ],
     )
     def test_no_report_is_a_failure(self, result: SimpleNamespace, sarif: bool) -> None:
         with patch(f"{SEC}.sast.subprocess.run", return_value=result):
             with pytest.raises(RuntimeError, match="semgrep"):
                 sast.run_semgrep(Path("x"), sarif=sarif)
+
+    def test_exit_1_without_findings_is_a_failure(self) -> None:
+        with patch(f"{SEC}.sast.subprocess.run", return_value=proc(CLEAN_SEMGREP, 1)):
+            assert sast.run_semgrep(Path("x")).failed
 
     def test_reason_is_the_last_line_of_the_traceback(self) -> None:
         with patch(f"{SEC}.sast.subprocess.run", return_value=proc("", 2, TRACEBACK)):
@@ -301,7 +313,7 @@ class TestGuardDog:
         assert "high_risk" in report.ratings[0]
         assert "threat-runtime-dynamic-loader" in report.ratings[0]
 
-    @pytest.mark.parametrize("result", [proc(""), proc("[]"), proc("{}", 2, "boom")])
+    @pytest.mark.parametrize("result", [proc(""), proc("[]"), proc("{}"), proc("{}", 2, "boom")])
     def test_no_report_is_a_failure(self, result: SimpleNamespace) -> None:
         with patch(f"{SEC}.dep_audit.subprocess.run", return_value=result):
             with pytest.raises(RuntimeError, match="guarddog"):
@@ -334,6 +346,42 @@ class TestSca:
             '[project]\ndependencies = [\n    "foo-bar==1.3",\n]\n', encoding="utf-8"
         )
         assert discover_pins(tmp_path) == {"foo-bar": ["1.2.3", "1.3"], "x": ["2.0"]}
+
+    @pytest.mark.parametrize(
+        ("line", "pin"),
+        [
+            ("a [x] === 1.0 ; python_version > '3'", "1.0"),
+            ("a==1.0 --hash=sha256:00", "1.0"),
+            ("a==1.0 \\", "1.0"),
+            ("a==1.0,<2", None),
+            ("a==1.*", None),
+            ("a!=1.0", None),
+            ("a>=1 # b==2", None),
+        ],
+    )
+    def test_exact_pins(self, tmp_path: Path, line: str, pin: str | None) -> None:
+        (tmp_path / "requirements.txt").write_text(line + "\n", encoding="utf-8")
+        assert discover_pins(tmp_path) == ({"a": [pin]} if pin else {})
+
+    def test_exact_pin_of_a_name_with_two_hyphens(self, tmp_path: Path) -> None:
+        (tmp_path / "requirements.txt").write_text("a--b==1.0 --hash=sha256:00\n", encoding="utf-8")
+        assert discover_pins(tmp_path) == {"a--b": ["1.0"]}
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "a" + " " * 200_000 + "x",
+            "a" * 200_000 + "!",
+            "a[" * 100_000,
+            "a==1" + " " * 200_000 + "x",
+        ],
+    )
+    def test_pins_of_a_hostile_file_take_linear_time(self, tmp_path: Path, line: str) -> None:
+        (tmp_path / "requirements.txt").write_text(line, encoding="utf-8")
+        (tmp_path / "pyproject.toml").write_text(f'x = "{line}"', encoding="utf-8")
+        start = time.process_time()
+        assert discover_pins(tmp_path) == {}
+        assert time.process_time() - start < 2
 
     def test_everything_blocked(self, scan: Callable, folder: Path, osv: MagicMock) -> None:
         (folder / "requirements.txt").write_text("click==8.1.7\n", encoding="utf-8")
@@ -412,6 +460,10 @@ class TestSca:
 # ── Secrets and Trivy ────────────────────────────────────────────────────
 
 LEAK = [{"File": "a", "StartLine": 1, "RuleID": "r", "Description": "d", "Match": "REDACTED"}]
+SKIPPED = (
+    "\x1b[90m1:44PM\x1b[0m \x1b[33mWRN\x1b[0m \x1b[1mskipping file: permission denied\x1b[0m "
+    "\x1b[36mpath=\x1b[0m/x/b.txt"
+)
 
 
 class TestSecrets:
@@ -431,10 +483,59 @@ class TestSecrets:
             with pytest.raises(RuntimeError, match=backend):
                 secrets_scanner.get_secrets_backend(backend).scan_path(Path("x"))
 
+    @pytest.mark.parametrize("backend", ["gitleaks", "ggshield"])
+    def test_report_of_the_wrong_kind(self, backend: str) -> None:
+        wrong = proc({} if backend == "gitleaks" else [])
+        with patch(f"{SEC}.secrets_scanner.subprocess.run", return_value=wrong):
+            with pytest.raises(RuntimeError, match="no usable report"):
+                secrets_scanner.get_secrets_backend(backend).scan_path(Path("x"))
+
+    @pytest.mark.parametrize("version", ["8.21.2", "v8.18.4", "7.6.1"])
+    def test_old_gitleaks_is_refused(self, version: str) -> None:
+        """It would write the secrets it finds to a file named "-"."""
+        with (
+            patch(f"{SEC}.secrets_scanner.shutil.which", return_value="/x/gitleaks"),
+            patch(f"{SEC}.secrets_scanner.subprocess.run", return_value=proc(version)) as run,
+        ):
+            with pytest.raises(RuntimeError, match="too old"):
+                secrets_scanner.GitleaksBackend().scan_path(Path("x"))
+        assert run.call_count == 1
+
+    @pytest.mark.parametrize("report", [[], LEAK])
+    def test_skipped_file_is_reported(self, scan: Callable, folder: Path, report: list) -> None:
+        stderr = f"{SKIPPED}\n1:44PM INF scanned ~2 bytes\n1:44PM WRN leaks found: 1\n"
+        with (
+            patch(f"{SEC}.secrets_scanner.shutil.which", return_value="/x/gitleaks"),
+            patch(
+                f"{SEC}.secrets_scanner.subprocess.run",
+                return_value=proc(report, 1 if report else 0, stderr),
+            ),
+        ):
+            run, data = scan("secrets")
+            command = CliRunner().invoke(owb, ["security", "secrets", str(folder)])
+        code = 2 if report else 1
+        assert (run.exit_code, command.exit_code) == (code, code)
+        assert "SECRETS-OK" not in run.output + command.output
+        assert "permission denied" in data["secrets"]["failed"][0]
+        assert "permission denied" in command.output
+        assert "\x1b" not in data["secrets"]["failed"][0]
+        assert len(data["secrets"]["findings"]) == len(report)
+
+    def test_leaks_found_warning_is_not_a_gap(self) -> None:
+        done = proc(LEAK, 1, "1:44PM WRN leaks found: 1\n")
+        with patch(f"{SEC}.secrets_scanner.subprocess.run", return_value=done):
+            assert len(secrets_scanner.GitleaksBackend().scan_path(Path("x"))[0]) == 1
+
     def test_timeout_is_a_failure(self) -> None:
         error = subprocess.TimeoutExpired("gitleaks", 300)
         with patch(f"{SEC}.secrets_scanner.subprocess.run", side_effect=error):
             with pytest.raises(RuntimeError, match="timed out"):
+                secrets_scanner.GitleaksBackend().scan_path(Path("x"))
+        with (
+            patch(f"{SEC}.secrets_scanner.shutil.which", return_value="/x/gitleaks"),
+            patch(f"{SEC}.secrets_scanner.subprocess.run", side_effect=[proc("8.30.1"), error]),
+        ):
+            with pytest.raises(RuntimeError, match="after 300s"):
                 secrets_scanner.GitleaksBackend().scan_path(Path("x"))
 
     def test_scan_and_command_fail(self, scan: Callable, folder: Path) -> None:
@@ -457,7 +558,9 @@ class TestSecrets:
 
 
 class TestTrivy:
-    @pytest.mark.parametrize("result", [proc(""), proc("", 1, "FATAL no DB"), proc("{}", 1)])
+    @pytest.mark.parametrize(
+        "result", [proc(""), proc("", 1, "FATAL no DB"), proc("{}", 1), proc("{}")]
+    )
     def test_failed_run(self, scan: Callable, folder: Path, result: SimpleNamespace) -> None:
         with (
             patch(f"{SEC}.trivy.is_available", return_value=True),

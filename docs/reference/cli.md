@@ -107,7 +107,7 @@ Exit codes: 0 (no drift), 1 (drift detected), 2 (no baseline exists).
 
 ### `owb security secrets`
 
-Scan for hardcoded secrets. Default scanner: gitleaks (zero-config, fully local). Opt-in: ggshield (requires `GITGUARDIAN_API_KEY`). gitleaks must be version 8.22 or later.
+Scan for hardcoded secrets. Default scanner: gitleaks (zero-config, fully local). Opt-in: ggshield (requires `GITGUARDIAN_API_KEY`). gitleaks must be version 8.21.3 or later.
 
 Exit codes: 2 (secrets found), 1 (the scanner is missing or failed), 0 (clean).
 

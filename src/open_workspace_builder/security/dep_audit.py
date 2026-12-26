@@ -275,8 +275,10 @@ def _run_guarddog(package: str) -> dict:
         raw = json.loads(stdout)
     except json.JSONDecodeError:
         raw = None
-    if not isinstance(raw, dict):
-        raise RuntimeError(f"guarddog returned non-JSON for {package}: {one_line(stdout, 200)}")
+    if not isinstance(raw, dict) or not raw:
+        raise RuntimeError(
+            f"guarddog returned non-JSON or an empty report for {package}: {one_line(stdout, 200)}"
+        )
     return raw
 
 

@@ -75,6 +75,9 @@ with `incomplete` true and the reason in `layer3_not_run`.
   `RuntimeError` when the tool gives no usable report. `run_full_audit` and
   `audit_single_package` report a GuardDog failure in `failed` or `not_run` and no longer
   raise it, so the pip-audit results are kept.
+- **gitleaks:** if it skipped a file, `scan_path` raises `IncompleteSecretsScan`, a
+  `RuntimeError` whose `findings` hold what it found. Versions before 8.21.3 are refused:
+  they write the report, with the secrets, to a file named `-`.
 
 `SastReport.rules_run` still holds the number of scanned files, as it always did. Use
 `files_scanned`.
@@ -88,6 +91,9 @@ Hook input that is not a JSON object is denied.
 ### Behavior changed: `owb init` writes no `uv.toml`
 
 An existing file is left alone.
+
+**Removed** from `security.quarantine`: `compute_exclude_newer`, `generate_uv_toml` and
+`render_uv_toml`.
 
 ### Added: names of files that were not opened
 
