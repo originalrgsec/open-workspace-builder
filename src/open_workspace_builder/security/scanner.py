@@ -51,14 +51,17 @@ class ScanReport:
     summary: dict[str, int] = field(default_factory=dict)
     files_checked: int = 0
     out_of_scope: int = 0
+    out_of_scope_files: tuple[str, ...] = ()
     skipped: tuple[SkippedFile, ...] = ()
     linked: tuple[SkippedFile, ...] = ()
+    semantic_missing: bool = False  # Layer 3 was selected, but there is no model
 
     @property
     def incomplete(self) -> bool:
         """True if anything that should have been checked was not."""
         return (
             bool(self.skipped)
+            or self.semantic_missing
             or self.files_checked == 0
             or any(is_incomplete(v) for v in self.verdicts)
         )
@@ -149,13 +152,22 @@ class Scanner:
 
         self._security_config = security_config or _SC()
         # Explicit layers arg overrides config default.
-        self._layers = layers if layers is not None else self._security_config.scanner_layers
+        if layers is None:
+            layers = self._security_config.scanner_layers
+        if layers is None:  # Nobody chose: a model is what turns Layer 3 on.
+            layers = (1, 2) if backend is None else (1, 2, 3)
+        self._layers = layers
         self._backend = backend
         self._patterns_path = patterns_path
         self._registry = registry
         self._ledger = ledger
         self._loaded_patterns: list | None = None
         self._limits = scan_limits(self._security_config)
+
+    @property
+    def semantic_missing(self) -> bool:
+        """True if Layer 3 is selected but there is no model to run it."""
+        return 3 in self._layers and self._backend is None
 
     def _get_patterns(self) -> list:
         """Lazy-load patterns for Layer 2."""
@@ -351,8 +363,9 @@ class Scanner:
                 ),
             )
 
-    @staticmethod
-    def _report(dir_path: Path, found: Enumeration, verdicts: list[ScanVerdict]) -> ScanReport:
+    def _report(
+        self, dir_path: Path, found: Enumeration, verdicts: list[ScanVerdict]
+    ) -> ScanReport:
         summary: dict[str, int] = {"clean": 0, "flagged": 0, "malicious": 0, "error": 0}
         for v in verdicts:
             summary[v.verdict] = summary.get(v.verdict, 0) + 1
@@ -362,8 +375,10 @@ class Scanner:
             summary=summary,
             files_checked=len(found.files),
             out_of_scope=found.out_of_scope,
+            out_of_scope_files=tuple(str(p) for p in found.out_of_scope_files),
             skipped=tuple(found.skipped),
             linked=tuple(found.linked),
+            semantic_missing=self.semantic_missing,
         )
 
     def _maybe_record_event(self, verdict: ScanVerdict, source: str | None) -> None:

@@ -15,7 +15,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = Path("src/open_workspace_builder")
-SHIPPED = ("content", "vendor")
+SHIPPED = ("content", "vendor", "sbom/_data")
 # Left behind by tools and tests. The build must not ship them.
 DROPPINGS = (
     "content/skills/vault-audit/scripts/__pycache__/x.cpython-312.pyc",
@@ -71,9 +71,9 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def shipped(names: list[str], prefix: str) -> set[str]:
-    """Names below content/ and vendor/, relative to the package."""
+    """Names below the shipped folders, relative to the package."""
     inside = [n.removeprefix(prefix) for n in names if n.startswith(prefix) and n[-1] != "/"]
-    return {n for n in inside if n.split("/")[0] in SHIPPED}
+    return {n for n in inside if n.startswith(tuple(f"{top}/" for top in SHIPPED))}
 
 
 def test_wheel_matches_source(built: Path) -> None:
@@ -98,6 +98,7 @@ def test_source_has_the_files_that_went_missing() -> None:
         "content/skills/vault-pii-audit/scripts/scan.py",
         "vendor/ecc/LICENSE",
         "vendor/ecc/.upstream-meta.json",
+        "sbom/_data/fixture/.claude/skills/hello/SKILL.md",
     } <= source_files(ROOT / PACKAGE)
 
 

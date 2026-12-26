@@ -79,6 +79,7 @@ Known false positives are tracked in a suppression registry. The `owb audit chec
 A skill is a folder: instructions, scripts and sometimes a bundled `node_modules`. A hostile skill can keep its instructions ordinary and put the payload in a script. `owb security scan` opens the whole folder and reports:
 
 - a download piped into a shell, or hidden content that is decoded and executed (critical)
+- a script that downloads or decodes something on one line and runs it on another, also through a helper function (critical)
 - a script that both downloads from the network and starts other programs (warning)
 - an npm install hook in `package.json` (warning)
 - a `SKILL.md` that tells the agent to run a bundled script as a setup step (warning)
@@ -88,7 +89,7 @@ These rules find known shapes. An author who knows them can avoid them, so read 
 
 ### Content provenance
 
-When OWB pulls content from upstream sources (`owb update`), every file runs through the three-layer security scanner. The reputation ledger tracks source history: how many updates have been clean, how many have been flagged, and what the overall trust posture of each source is. Sources that exceed a flag threshold are recommended for removal.
+When OWB pulls content from upstream sources (`owb update`), the security scanner checks every file before it is accepted. Layers 1 and 2 always run. Layer 3 runs if you [configured it](security.md#layer-3-semantic-analysis); if it cannot, the command says so and exits 1. `owb ecc update` runs Layer 1 only for the trusted Everything Claude Code repository, and says so. The reputation ledger tracks source history: how many updates have been clean, how many have been flagged, and what the overall trust posture of each source is. Sources that exceed a flag threshold are recommended for removal.
 
 ### AI extension SBOMs
 

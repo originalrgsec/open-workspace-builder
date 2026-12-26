@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+from open_workspace_builder.security.dep_audit import (
+    AuditReport,
+    FullAuditReport,
+    GuardDogReport,
+)
 
 
 # ── Import guard ─────────────────────────────────────────────────────────
@@ -127,6 +134,12 @@ class TestConfirmation:
 # ── Tool: owb_security_scan ─────────────────────────────────────────────
 
 
+@pytest.fixture()
+def layer3_can_run() -> Iterator[None]:
+    with patch("open_workspace_builder.config.layer3_unavailable_reason", return_value=None):
+        yield
+
+
 class TestSecurityScanTool:
     def test_default_layers_are_l1_l2(self, tmp_path: Path) -> None:
         """Without layers specified, runs L1+L2 only and notes L3 available."""
@@ -152,7 +165,7 @@ class TestSecurityScanTool:
         assert result["type"] == "file_scan"
         assert "Layer 3" in result.get("note", "")
 
-    def test_l3_requires_confirmation(self, tmp_path: Path) -> None:
+    def test_l3_requires_confirmation(self, tmp_path: Path, layer3_can_run: None) -> None:
         """L3 request without confirmed=True returns confirmation prompt."""
         test_file = tmp_path / "test.md"
         test_file.write_text("content", encoding="utf-8")
@@ -169,7 +182,7 @@ class TestSecurityScanTool:
         assert "Layer 3" in result["message"]
         assert "tokens" in result["message"]
 
-    def test_l3_confirmed_executes(self, tmp_path: Path) -> None:
+    def test_l3_confirmed_executes(self, tmp_path: Path, layer3_can_run: None) -> None:
         """L3 with confirmed=True proceeds to scan."""
         test_file = tmp_path / "test.md"
         test_file.write_text("content", encoding="utf-8")
@@ -189,6 +202,7 @@ class TestSecurityScanTool:
             result = tool_fn(path=str(test_file), layers=[1, 2, 3], confirmed=True)
 
         assert MockScanner.call_args.kwargs["layers"] == (1, 2, 3)
+        assert MockScanner.call_args.kwargs["backend"] is not None
         assert result["type"] == "file_scan"
         assert "requires_confirmation" not in result
 
@@ -231,9 +245,9 @@ class TestAuditDepsTool:
             tool_fn = _extract_tool(mock_fmcp, "owb_audit_deps")
 
         with patch("open_workspace_builder.security.dep_audit.run_full_audit") as mock_audit:
-            mock_audit.return_value = MagicMock(
-                vuln_report=MagicMock(findings=(), skipped=(), fix_suggestions=()),
-                guarddog_report=MagicMock(flagged=(), clean=()),
+            mock_audit.return_value = FullAuditReport(
+                vuln_report=AuditReport(findings=(), skipped=(), fix_suggestions=()),
+                guarddog_report=GuardDogReport(flagged=(), clean=()),
             )
 
             result = tool_fn()
@@ -250,9 +264,9 @@ class TestAuditDepsTool:
             tool_fn = _extract_tool(mock_fmcp, "owb_audit_deps")
 
         with patch("open_workspace_builder.security.dep_audit.run_full_audit") as mock_audit:
-            mock_audit.return_value = MagicMock(
-                vuln_report=MagicMock(findings=(), skipped=(), fix_suggestions=()),
-                guarddog_report=MagicMock(flagged=(), clean=()),
+            mock_audit.return_value = FullAuditReport(
+                vuln_report=AuditReport(findings=(), skipped=(), fix_suggestions=()),
+                guarddog_report=GuardDogReport(flagged=(), clean=()),
             )
 
             tool_fn(deep=True, fix=True)
@@ -272,9 +286,9 @@ class TestAuditPackageTool:
             tool_fn = _extract_tool(mock_fmcp, "owb_audit_package")
 
         with patch("open_workspace_builder.security.dep_audit.audit_single_package") as mock_audit:
-            mock_audit.return_value = MagicMock(
-                vuln_report=MagicMock(findings=(), skipped=(), fix_suggestions=()),
-                guarddog_report=MagicMock(flagged=(), clean=()),
+            mock_audit.return_value = FullAuditReport(
+                vuln_report=AuditReport(findings=(), skipped=(), fix_suggestions=()),
+                guarddog_report=GuardDogReport(flagged=(), clean=()),
             )
 
             result = tool_fn(package_name="requests", version="2.31.0")

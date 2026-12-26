@@ -172,7 +172,7 @@ Requires `[sheets]` extra for Google Sheets or `[xlsx]` for Excel export.
 
 OWB ships `dependency-gate.py`, a hook that an AI coding assistant runs before each shell command. It blocks installs and one-off runs of packages that are newer than 7 days or have a license that is not allowed, packages from unlisted repositories, and tools that install agent skills. OWB does not install the hook, and upgrading OWB does not update a copy you made earlier.
 
-See [Supply Chain Security](docs/concepts/supply-chain-security.md#dependency-gate-for-ai-assistants) for what it checks and what it cannot see, and the [v1.20.0 notes](docs/releases/v1.20.0.md) for how to update an installed copy.
+See [Supply Chain Security](docs/concepts/supply-chain-security.md#dependency-gate-for-ai-assistants) for what it checks and what it cannot see, and the [v1.20.0 notes](docs/releases/v1.20.0.md#update-your-installed-copy) for how to update an installed copy.
 
 ## Phase Model
 
@@ -196,7 +196,7 @@ Layer 3 requires a configured model in `models.security_scan` and the `llm` extr
 pip install "open-workspace-builder[llm]"
 ```
 
-Without the extra, layers 1 and 2 still provide coverage for the most common attack patterns.
+Without the extra, layers 1 and 2 still provide coverage for the most common attack patterns. If you configured a model and Layer 3 cannot run, the scan is reported as incomplete and exits 1.
 
 ## Using as a Library
 

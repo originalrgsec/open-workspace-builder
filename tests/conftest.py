@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -25,6 +26,16 @@ def load_script(name: str) -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """Give each test an empty home folder, so no test reads or changes the user's own."""
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    return home
 
 
 @pytest.fixture
@@ -51,3 +62,19 @@ def sample_yaml_config(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     return config_file
+
+
+@pytest.fixture(autouse=True)
+def no_real_semgrep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let Semgrep find nothing: it is on by default and downloads its rules.
+
+    A test that patches `security.sast.subprocess.run` replaces this answer.
+    """
+    from open_workspace_builder.security import sast
+
+    report = '{"results": [], "errors": [], "paths": {"scanned": ["a.py"]}}'
+    fake = SimpleNamespace(
+        run=lambda *args, **kwargs: SimpleNamespace(stdout=report, stderr="", returncode=0),
+        TimeoutExpired=subprocess.TimeoutExpired,
+    )
+    monkeypatch.setattr(sast, "subprocess", fake)

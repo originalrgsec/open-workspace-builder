@@ -14,6 +14,7 @@ from typing import Literal
 from open_workspace_builder.config import Config, load_config
 from open_workspace_builder.engine.builder import WorkspaceBuilder
 from open_workspace_builder.engine.differ import FileGap, diff_workspace
+from open_workspace_builder.security.install_scan import InstallScanner, incomplete_line
 from open_workspace_builder.security.scanner import Scanner, ScanVerdict
 from open_workspace_builder.security.trust import is_trusted, load_trust_manifest
 
@@ -34,6 +35,7 @@ class MigrateReport:
     actions: tuple[MigrateAction, ...] = ()
     summary: dict[str, int] = field(default_factory=dict)
     security_flags: tuple[ScanVerdict, ...] = ()
+    layer3_not_run: str | None = None  # why Layer 3 was selected but missed files
 
 
 def _ecc_relative_path(gap_path: str) -> str | None:
@@ -154,8 +156,7 @@ def migrate_workspace(
     if prompt_fn is None:
         prompt_fn = input
 
-    # Set up scanner (layers 1 and 2 minimum; layer 3 if API key available)
-    scanner = Scanner(layers=(1, 2, 3), security_config=config.security)
+    scanner = InstallScanner(config)
 
     # Load trust manifest for first-party ECC content
     trust_manifest = load_trust_manifest(content_root)
@@ -295,6 +296,7 @@ def migrate_workspace(
         actions=tuple(actions),
         summary=summary,
         security_flags=tuple(security_flags),
+        layer3_not_run=scanner.layer3_not_run,
     )
 
 
@@ -327,6 +329,9 @@ def format_migrate_report(report: MigrateReport) -> str:
         lines.append(f"  {icon.get(action.action, '[?]')} {action.path} — {action.reason}")
 
     lines.append(f"\nSummary: {report.summary}")
+
+    if report.layer3_not_run is not None:
+        lines.append(f"\n{incomplete_line(report.layer3_not_run)}")
 
     if report.security_flags:
         lines.append(f"\nSecurity flags: {len(report.security_flags)} file(s) blocked")

@@ -12,8 +12,8 @@ def project_name_from_dir(dirname: str) -> str:
     """Extract a human-readable project name from a Claude Code project directory name.
 
     Claude Code encodes the workspace path as a directory name by replacing '/'
-    with '-'. For example: '-Users-rgraber-projects-Code-open-workspace-builder'
-    represents '/Users/rgraber/projects/Code/open-workspace-builder'.
+    with '-'. For example: '-Users-me-projects-Code-open-workspace-builder'
+    represents '/Users/me/projects/Code/open-workspace-builder'.
 
     We reconstruct the path, then take the final path segment as the project name.
     This preserves hyphenated project names like 'open-workspace-builder'.
@@ -30,8 +30,19 @@ def project_name_from_dir(dirname: str) -> str:
     # The safest approach: reconstruct from the known prefix pattern.
     # Split on known single-word path segments that never contain hyphens.
     known_segments = {
-        "Users", "home", "projects", "Code", "PersonalCode", "Documents",
-        "Desktop", "Downloads", "Claude", "Cowork", "var", "tmp", "opt",
+        "Users",
+        "home",
+        "projects",
+        "Code",
+        "PersonalCode",
+        "Documents",
+        "Desktop",
+        "Downloads",
+        "Claude",
+        "Cowork",
+        "var",
+        "tmp",
+        "opt",
     }
 
     parts = dirname.lstrip("-").split("-")

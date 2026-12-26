@@ -42,6 +42,7 @@ class UpdateResult:
     action: str  # "accepted", "rejected", "blocked", "skipped", "unchanged"
     flag_details: list[str] | None = None
     warnings: list[str] | None = None
+    not_analyzed: bool = False  # blocked only because Layer 3 failed, not for a finding
 
 
 def _sha256(path: Path) -> str:
@@ -212,12 +213,14 @@ def build_update_log_entry(
     results: list[UpdateResult],
     *,
     trusted_source_exempt: bool = False,
+    layer3_not_run: str | None = None,
 ) -> dict:
     """Build a structured log entry for the update."""
     return {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "upstream_commit": upstream_commit,
         "trusted_source_exempt": trusted_source_exempt,
+        "layer3_not_run": layer3_not_run,
         "files_offered": [r.relative_path for r in results],
         "files_accepted": [r.relative_path for r in results if r.action == "accepted"],
         "files_rejected": [r.relative_path for r in results if r.action == "rejected"],
@@ -242,6 +245,12 @@ def update_upstream_meta(
     _save_json(meta_path, updated)
 
 
+def is_trusted_upstream(vendor_dir: Path, trusted_upstream_urls: tuple[str, ...]) -> bool:
+    """True if the vendored content comes from a trusted repository."""
+    repo_url = _load_json(vendor_dir / ".upstream-meta.json").get("repo_url", "")
+    return repo_url in trusted_upstream_urls
+
+
 def run_update(
     vendor_dir: Path,
     *,
@@ -261,6 +270,8 @@ def run_update(
                    Returns "a" (accept), "r" (reject), "q" (quit).
         scanner: Optional Scanner instance (for testing). When provided,
                  takes precedence over trusted-source auto-selection.
+                 Without one, Layers 1 and 2 run; pass an ``InstallScanner``
+                 to follow the configuration.
         trusted_upstream_urls: URLs whose content skips Layer 2 pattern
                                scanning (Layer 1 structural checks still run).
 
@@ -276,14 +287,11 @@ def run_update(
         # Resolve scanner: explicit scanner wins; otherwise check trusted-source
         effective_scanner = scanner
         trusted_source_exempt = False
-        if effective_scanner is None and trusted_upstream_urls:
-            meta = _load_json(vendor_dir / ".upstream-meta.json")
-            repo_url = meta.get("repo_url", "")
-            if repo_url in trusted_upstream_urls:
-                from open_workspace_builder.security.scanner import Scanner
+        if effective_scanner is None and is_trusted_upstream(vendor_dir, trusted_upstream_urls):
+            from open_workspace_builder.security.scanner import Scanner
 
-                effective_scanner = Scanner(layers=(1,))
-                trusted_source_exempt = True
+            effective_scanner = Scanner(layers=(1,))
+            trusted_source_exempt = True
 
         # Scan new and changed files
         reviews: list[FileReview] = []
@@ -316,6 +324,7 @@ def run_update(
             # Check security verdict
             is_malicious = False
             is_flagged = False
+            not_analyzed = False
             scan_details: list[str] = []
             if review.verdict is not None:
                 verdict = review.verdict
@@ -328,6 +337,9 @@ def run_update(
                     scan_details = ["[critical] unknown scan result"]
                 else:
                     is_malicious = verdict.verdict == "malicious" or is_incomplete(verdict)
+                    not_analyzed = verdict.verdict != "malicious" and any(
+                        f.category == "semantic_error" for f in verdict.flags
+                    )
                     is_flagged = not is_malicious and verdict.verdict == "flagged"
                     scan_details = [
                         f"[{f.severity}] {f.category}: {f.description}" for f in verdict.flags
@@ -340,6 +352,7 @@ def run_update(
                         category=d.category,
                         action="blocked",
                         flag_details=scan_details,
+                        not_analyzed=not_analyzed,
                     )
                 )
                 continue
@@ -404,10 +417,13 @@ def run_update(
             update_upstream_meta(vendor_dir, upstream_commit)
 
         # Always write update log
+        from open_workspace_builder.security.install_scan import layer3_gap
+
         log_entry = build_update_log_entry(
             upstream_commit,
             results,
             trusted_source_exempt=trusted_source_exempt,
+            layer3_not_run=layer3_gap(effective_scanner),
         )
         _append_jsonl(vendor_dir / ".update-log.jsonl", log_entry)
 

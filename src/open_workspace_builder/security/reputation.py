@@ -64,10 +64,17 @@ class ReputationLedger:
 
         If an event with the same (source, file_path) already exists, it is
         replaced with the new event. Otherwise, the new event is appended.
+        An ``unreviewed`` event never replaces a ``confirmed_malicious`` one: a
+        failed check does not clear a file.
         Writes atomically via temp file + rename.
         """
         existing = self._read_all()
         key = (event.source, event.file_path)
+        if event.disposition == "unreviewed" and any(
+            (e.source, e.file_path) == key and e.disposition == "confirmed_malicious"
+            for e in existing
+        ):
+            return
         updated = [e for e in existing if (e.source, e.file_path) != key]
         updated.append(event)
         self._write_all(updated)
@@ -87,9 +94,7 @@ class ReputationLedger:
 
     def _write_all(self, events: list[FlagEvent]) -> None:
         """Atomically rewrite the ledger with the given events."""
-        fd, tmp_path = tempfile.mkstemp(
-            dir=str(self._path.parent), suffix=".jsonl.tmp"
-        )
+        fd, tmp_path = tempfile.mkstemp(dir=str(self._path.parent), suffix=".jsonl.tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 for e in events:

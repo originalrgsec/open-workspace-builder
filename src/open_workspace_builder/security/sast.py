@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import json
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+
+from open_workspace_builder.security.tool_errors import failure_reason, one_line
 
 
 @dataclass(frozen=True)
@@ -25,11 +27,22 @@ class SastFinding:
 
 @dataclass(frozen=True)
 class SastReport:
-    """Aggregated Semgrep results."""
+    """Aggregated Semgrep results.
+
+    ``errors`` lists files that Semgrep could not fully read. ``failed`` says why
+    the run as a whole is not complete, for example a failed rule download.
+    ``rules_run`` has always held the number of scanned files; use ``files_scanned``.
+    """
 
     findings: tuple[SastFinding, ...]
     errors: tuple[str, ...]
     rules_run: int
+    failed: str | None = None
+
+    @property
+    def files_scanned(self) -> int:
+        """Number of files that Semgrep scanned."""
+        return self.rules_run
 
 
 def run_semgrep(
@@ -64,7 +77,8 @@ def run_semgrep(
     ImportError
         If the ``semgrep`` CLI is not installed.
     RuntimeError
-        If the semgrep process times out.
+        If the semgrep process times out or gives no usable report. Semgrep's exit
+        code is not enough to tell: a crash can exit 1, like a run with findings.
     """
     fmt_flag = "--sarif" if sarif else "--json"
 
@@ -98,11 +112,34 @@ def run_semgrep(
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f"semgrep timed out after {timeout}s") from exc
 
+    try:
+        raw = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        raw = None
+    reason = failure_reason(result.returncode, result.stderr)
+    if not isinstance(raw, dict) or not isinstance(raw.get("runs" if sarif else "results"), list):
+        raise RuntimeError(f"semgrep gave no report ({reason})")
+
     if sarif:
+        if result.returncode not in (0, 1) or not _sarif_successful(raw):
+            raise RuntimeError(f"semgrep did not complete ({reason})")
         return result.stdout
 
-    raw = json.loads(result.stdout) if result.stdout else {}
-    return _parse_semgrep_json(raw)
+    report = _parse_semgrep_json(raw)
+    completed = result.returncode == 0 or (result.returncode == 1 and report.findings)
+    if report.failed is None and not completed:
+        detail = one_line("; ".join(report.errors)) or reason
+        return replace(report, failed=f"semgrep did not complete: {detail}")
+    return report
+
+
+def _sarif_successful(raw: dict) -> bool:
+    """Return False if any SARIF run says that it did not succeed."""
+    return all(
+        invocation.get("executionSuccessful", True)
+        for run in raw.get("runs", [])
+        for invocation in run.get("invocations", [])
+    )
 
 
 def _parse_semgrep_json(raw: dict) -> SastReport:
@@ -124,9 +161,13 @@ def _parse_semgrep_json(raw: dict) -> SastReport:
         )
 
     errors: list[str] = []
+    fatal: list[str] = []
     for e in raw.get("errors", []):
         msg = e.get("message", "") or e.get("long_msg", "") or str(e)
         errors.append(msg)
+        # An error that names no file concerns the whole run.
+        if e.get("level") == "error" and not e.get("path"):
+            fatal.append(msg)
 
     rules_run = len(raw.get("paths", {}).get("scanned", []))
 
@@ -134,4 +175,5 @@ def _parse_semgrep_json(raw: dict) -> SastReport:
         findings=tuple(findings),
         errors=tuple(errors),
         rules_run=rules_run,
+        failed=f"semgrep did not complete: {one_line('; '.join(fatal))}" if fatal else None,
     )

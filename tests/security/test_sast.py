@@ -187,9 +187,8 @@ class TestRunSemgrep:
     @patch("open_workspace_builder.security.sast.subprocess.run")
     def test_empty_stdout(self, mock_run: MagicMock) -> None:
         mock_run.return_value = MagicMock(stdout="", returncode=0)
-        report = run_semgrep(Path("src/"))
-        assert isinstance(report, SastReport)
-        assert len(report.findings) == 0
+        with pytest.raises(RuntimeError, match="no report"):
+            run_semgrep(Path("src/"))
 
 
 # ── CLI tests ────────────────────────────────────────────────────────────

@@ -38,13 +38,13 @@ owb migrate ./workspace --accept-all  # batch mode
 owb migrate ./workspace --dry-run     # preview without writing
 ```
 
-Files that fail the security scanner are blocked from migration.
+Files that fail the security scanner are blocked from migration, and the exit code is 2. It is 1 if Layer 3 is [configured](#owb-security-scan) but did not check every file that needed it.
 
 ## `owb security scan`
 
 Run the three-layer content scanner on files or directories.
 
-A directory is scanned with everything below it, including `node_modules`: markdown, `package.json`, scripts and files that start with a script header (`#!`). Script types are `.py`, `.pyw`, `.sh`, `.bash`, `.zsh`, `.ksh`, `.fish`, `.command`, `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`, `.rb`, `.pl`, `.php`, `.ps1`, `.psm1`, `.bat`, `.cmd` and `.vbs`. Other types are counted and not opened. A native executable is a finding. An archive or a bundled `node_modules` folder is a warning.
+A directory is scanned with everything below it, including `node_modules`: markdown, `package.json`, scripts, files that start with a script header (`#!`), and files with no extension that are executable or inside a folder named `scripts`, `hooks` or `bin`. Script types are `.py`, `.pyw`, `.sh`, `.bash`, `.zsh`, `.ksh`, `.fish`, `.command`, `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`, `.rb`, `.pl`, `.php`, `.ps1`, `.psm1`, `.bat`, `.cmd` and `.vbs`. Other types are not opened. The output counts them and names each one (`NOT CHECKED`, or `out_of_scope_files` in the JSON report). A native executable is a finding. An archive or a bundled `node_modules` folder is a warning.
 
 ```bash
 owb security scan ./path              # scan file or directory
@@ -58,13 +58,22 @@ owb security scan ./path --correlate  # cross-file correlation (requires Layer 3
 owb security scan ./path -o report.json  # write JSON report
 ```
 
-Layers: 1 (structural), 2 (pattern), 3 (semantic/LLM). Layer 3 requires the `llm` package extra and a configured model. SCA and SAST scanners are enabled by default as of v1.2.0.
+Layers: 1 (structural), 2 (pattern), 3 (semantic/LLM). Layer 3 requires the `llm` package extra and a configured model. Layer 3 is on if you configured it: `models.security_scan` names a model, or `security.scanner_layers` includes 3. Otherwise Layers 1 and 2 run, and the output says that Layer 3 is not configured. If Layer 3 is configured and cannot run, the scan is incomplete and never ends as clean. To leave it out, pass `--layers 1,2` or set `security.scanner_layers: [1, 2]`. Asking for Layer 3 with `--layers` when it cannot run is a usage error. SCA and SAST scanners are enabled by default as of v1.2.0.
 
 Exit codes:
 
 - `2`: something was found.
-- `1`: nothing was found, but the scan is not clean. The folder had nothing to check, or some content was not checked. The output gives each reason.
+- `1`: nothing was found, but the scan is not clean. The folder had nothing to check, some content was not checked, Layer 3 is configured and could not run, or one of the extra scanners failed. The output gives each reason.
 - `0`: every file in scope was checked and is clean.
+
+What the extra scanners (`--sca`, `--sast`, `--secrets`, `--trivy`) could not do is in the output and in the JSON report, per scanner:
+
+- `NOT CHECKED` (`failed`): the tool started and failed, for all or some packages, for example without a network. The scan exits 1, or 2 if something was found.
+- `not run` (`not_run`): the tool is not installed. The exit code does not change.
+- `not looked up` (`not_looked_up`, SCA only): the dependency is not on PyPI, or pip-audit does not know its version. The exit code does not change. pip-audit looks up each version that a requirements file or `pyproject.toml` pins with `==`. For other dependencies it uses the version installed next to OWB, which can differ from yours.
+- `not fully checked` (`errors`, SAST only): Semgrep could not read all of a file, which is common for templates. The exit code does not change.
+
+GuardDog also rates the risk of a package. It gives some harmless packages a high rating, PyYAML for example, so OWB prints the rating (`guarddog_ratings`) and does not count it as a finding.
 
 Before v1.19.0, a directory scan opened only the `.md` files directly inside it and exited 0 when there were none.
 
@@ -76,8 +85,11 @@ Run Semgrep SAST on a target path.
 
 ```bash
 owb security sast ./path              # run Semgrep on target
-owb security sast ./path --json       # JSON output
+owb security sast ./path --format json   # JSON output
+owb security sast ./path --format sarif  # SARIF output
 ```
+
+Exit codes: 2 (a finding with severity ERROR), 1 (Semgrep is missing or failed, for example because it could not download its rules), 0 (otherwise). Files that Semgrep could not fully read are listed and do not change the exit code.
 
 ### `owb security drift`
 
@@ -95,7 +107,9 @@ Exit codes: 0 (no drift), 1 (drift detected), 2 (no baseline exists).
 
 ### `owb security secrets`
 
-Scan for hardcoded secrets. Default scanner: gitleaks (zero-config, fully local). Opt-in: ggshield (requires `GITGUARDIAN_API_KEY`).
+Scan for hardcoded secrets. Default scanner: gitleaks (zero-config, fully local). Opt-in: ggshield (requires `GITGUARDIAN_API_KEY`). gitleaks must be version 8.21.3 or later.
+
+Exit codes: 2 (secrets found), 1 (the scanner is missing or failed), 0 (clean).
 
 ```bash
 owb security secrets ./path               # scan for hardcoded secrets
@@ -105,7 +119,7 @@ owb security secrets ./path --format json      # JSON output
 
 ### `owb security trivy`
 
-Run a multi-ecosystem vulnerability scan via Trivy. Requires Trivy v0.69.3 installed. Blocks compromised versions (0.69.4-0.69.6).
+Run a multi-ecosystem vulnerability scan via Trivy. Requires Trivy v0.69.3 installed. Blocks compromised versions (0.69.4-0.69.6). It exits 1 if Trivy is missing or failed.
 
 ```bash
 owb security trivy ./path                 # multi-ecosystem vulnerability scan
@@ -134,6 +148,8 @@ owb ecc update --accept-all       # auto-accept clean files
 owb ecc status                    # show pinned commit, flag history
 ```
 
+Both update commands exit 1 if Layer 3 is [configured](#owb-security-scan) but did not check every file. `owb ecc update` runs Layer 1 only for the trusted Everything Claude Code repository, and says so.
+
 ## `owb eval`
 
 Evaluate skills using the multi-stage pipeline: classify, generate tests, execute, score, decide.
@@ -160,6 +176,8 @@ owb audit gate <package> --version 1.0    # check specific version
 owb audit gate --all                  # check all direct dependencies
 owb audit gate --json                 # JSON output
 ```
+
+`owb audit deps` and `owb audit package` exit 2 if something was found and 1 if a lookup failed or GuardDog was needed and could not run. `owb audit package` also exits 1 if PyPI does not have the package. A package that is not installed is looked up in pip-audit only if you give `--version`; without it, the output says `not looked up` and the exit code does not change. `owb audit gate` fails a check whose tool failed, and passes one whose tool is not installed.
 
 ## `owb stage`
 

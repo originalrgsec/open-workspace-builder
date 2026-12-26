@@ -5,14 +5,17 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import click
 
-from open_workspace_builder.config import load_config
+from open_workspace_builder.config import load_config, selected_layers
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from open_workspace_builder.config import Config
+    from open_workspace_builder.security.sast import SastReport
 from open_workspace_builder.engine.builder import WorkspaceBuilder
 
 
@@ -248,7 +251,8 @@ def migrate(
 
     Reviews each changed file interactively. Use --accept-all for batch mode.
     Files that fail security scanning are blocked. Returns exit code 2 if any
-    files are blocked by security.
+    files are blocked by security, and 1 if Layer 3 is configured but did not
+    check every file.
     """
     from open_workspace_builder.engine.migrator import (
         format_migrate_report,
@@ -258,6 +262,7 @@ def migrate(
     config = load_config(config_path, cli_name=ctx.obj["cli_name"])
     content_root = _find_content_root()
 
+    _announce_layer3(config)
     report = migrate_workspace(
         Path(vault_path),
         config=config,
@@ -268,6 +273,8 @@ def migrate(
     click.echo(format_migrate_report(report))
 
     has_blocked = report.summary.get("blocked", 0) > 0
+    if not has_blocked and report.layer3_not_run is not None:
+        sys.exit(1)
     sys.exit(2 if has_blocked else 0)
 
 
@@ -297,9 +304,10 @@ def update_source(
 
     Runs the multi-source update pipeline: clone/fetch, discover files,
     per-file security scan, repo-level audit, then accept/reject per file.
-    Use --accept-all to auto-accept files that pass scanning.
+    Use --accept-all to auto-accept files that pass scanning. Returns exit
+    code 1 if Layer 3 is configured but did not check every file.
     """
-    from open_workspace_builder.security.scanner import Scanner
+    from open_workspace_builder.security.install_scan import InstallScanner, incomplete_line
     from open_workspace_builder.sources.audit import RepoAuditor
     from open_workspace_builder.sources.discovery import SourceConfig, SourceDiscovery
     from open_workspace_builder.sources.updater import SourceUpdater
@@ -321,7 +329,8 @@ def update_source(
         exclude=entry.exclude,
     )
 
-    scanner = Scanner(layers=(1, 2), security_config=config.security)
+    _announce_layer3(config)
+    scanner = InstallScanner(config)
     discovery = SourceDiscovery([source_cfg])
     auditor = RepoAuditor(scanner)
 
@@ -359,6 +368,8 @@ def update_source(
         click.echo(f"\n[BLOCKED] Repo audit blocked source {source!r}.")
         for path in summary.files_blocked:
             click.echo(f"  - {path}")
+        if scanner.layer3_not_run is not None:
+            click.echo(incomplete_line(scanner.layer3_not_run))
         sys.exit(2)
 
     accepted = len(summary.files_accepted)
@@ -369,6 +380,9 @@ def update_source(
         f"\nUpdate complete: {accepted} accepted, {rejected} rejected, "
         f"{blocked} blocked, {warned} warned"
     )
+    if scanner.layer3_not_run is not None:
+        click.echo(incomplete_line(scanner.layer3_not_run))
+        sys.exit(1)
 
 
 @owb.group()
@@ -390,17 +404,23 @@ def ecc() -> None:
     default=False,
     help="Fetch and scan but do not write any files.",
 )
-def update(accept_all: bool, dry_run: bool) -> None:
+@click.pass_context
+def update(ctx: click.Context, accept_all: bool, dry_run: bool) -> None:
     """Fetch latest upstream ECC content and selectively apply updates.
 
     Diffs the upstream Everything Code Catalog against your vendored copy,
     runs the security scanner on changed files, and lets you accept or reject each
-    update. Use --accept-all to auto-accept files that pass scanning.
+    update. Use --accept-all to auto-accept files that pass scanning. Returns
+    exit code 1 if Layer 3 is configured but did not check every file. For the
+    trusted ECC repository only Layer 1 runs.
     """
+    from open_workspace_builder.config import SecurityConfig
     from open_workspace_builder.engine.ecc_update import (
         FileReview,
+        is_trusted_upstream,
         run_update,
     )
+    from open_workspace_builder.security.install_scan import InstallScanner, incomplete_line
     from open_workspace_builder.security.reputation import FlagEvent, ReputationLedger
 
     content_root = _find_content_root()
@@ -442,16 +462,25 @@ def update(accept_all: bool, dry_run: bool) -> None:
 
     prompt_fn = None if accept_all else _interactive_prompt
 
-    try:
-        from open_workspace_builder.config import SecurityConfig
+    config = load_config(cli_name=ctx.obj["cli_name"])
+    # The config can take trust away. It cannot add a source that skips layers.
+    configured = config.security.trusted_upstream_urls or ()  # an empty key gives None
+    trusted_urls = tuple(u for u in SecurityConfig().trusted_upstream_urls if u in configured)
+    scanner = None
+    if is_trusted_upstream(vendor_dir, trusted_urls):
+        click.echo("Trusted source: only Layer 1 runs. Layers 2 and 3 did not run on these files.")
+    else:
+        _announce_layer3(config)
+        scanner = InstallScanner(config)
 
-        security_config = SecurityConfig()
+    try:
         results = run_update(
             vendor_dir,
             dry_run=dry_run,
             accept_all=accept_all,
             prompt_fn=prompt_fn,
-            trusted_upstream_urls=security_config.trusted_upstream_urls,
+            scanner=scanner,
+            trusted_upstream_urls=trusted_urls,
         )
     except Exception as exc:
         click.echo(f"Error during update: {exc}")
@@ -464,8 +493,8 @@ def update(accept_all: bool, dry_run: bool) -> None:
                 source="ecc",
                 file_path=r.relative_path,
                 flag_category="security_scan",
-                severity="critical",
-                disposition="confirmed_malicious",
+                severity="warning" if r.not_analyzed else "critical",
+                disposition="unreviewed" if r.not_analyzed else "confirmed_malicious",
                 details="; ".join(r.flag_details or []),
             )
             ledger.record_event(event)
@@ -495,6 +524,9 @@ def update(accept_all: bool, dry_run: bool) -> None:
         f"\nUpdate complete: {accepted} accepted, {rejected} rejected, "
         f"{blocked} blocked, {warned} warned"
     )
+    if scanner is not None and scanner.layer3_not_run is not None:
+        click.echo(incomplete_line(scanner.layer3_not_run))
+        sys.exit(1)
 
 
 @ecc.command()
@@ -550,7 +582,7 @@ def security() -> None:
 @click.option(
     "--layers",
     default=None,
-    help="Comma-separated layer numbers to run (default: from config or 1,2,3).",
+    help="Comma-separated layer numbers to run (default: from config; otherwise 1,2, and 3 if a model is configured).",
 )
 @click.option(
     "--config",
@@ -648,7 +680,9 @@ def scan(
 
     Exit codes: 0 when everything was checked and is clean, 2 when any issue
     is found, 1 when nothing was found to check or something was not checked.
+    That includes Layer 3 when the config enables it and it cannot run.
     """
+    from open_workspace_builder.security.enumerate import display_name
     from open_workspace_builder.security.scanner import Scanner, has_finding, is_incomplete
 
     config = load_config(config_path, cli_name=ctx.obj.get("cli_name"))
@@ -665,9 +699,12 @@ def scan(
 
     # Construct ModelBackend for Layer 3 if requested.
     backend = None
-    effective_layers = layer_nums if layer_nums is not None else config.security.scanner_layers
+    unavailable: str | None = None
+    effective_layers = layer_nums if layer_nums is not None else selected_layers(config)
     if 3 in effective_layers:
-        unavailable = _layer3_unavailable_reason(config)
+        from open_workspace_builder.config import layer3_unavailable_reason
+
+        unavailable = layer3_unavailable_reason(config)
         if unavailable is None:
             from open_workspace_builder.llm.backend import ModelBackend
 
@@ -677,23 +714,23 @@ def scan(
             # verdict that silently omits the requested layer.
             raise click.UsageError(f"Layer 3 requested but unavailable: {unavailable}")
         else:
-            click.echo(
-                f"WARNING: Layer 3 (semantic) is enabled in config but will NOT run: "
-                f"{unavailable}. Verdicts below reflect Layers 1-2 only.",
-                err=True,
-            )
+            _warn_layer3_missing(unavailable)
+    elif layer_nums is None and config.security.scanner_layers is None:
+        click.echo(_LAYER3_NOT_CONFIGURED, err=True)
 
     try:
-        scanner = Scanner(layers=layer_nums, backend=backend, security_config=config.security)
+        scanner = Scanner(layers=effective_layers, backend=backend, security_config=config.security)
     except ValueError as exc:
         raise click.UsageError(str(exc)) from exc
 
     target = Path(path)
     if target.is_file():
         verdict = scanner.scan_file(target, allow_scripts=True)
-        incomplete = is_incomplete(verdict)
+        incomplete = is_incomplete(verdict) or scanner.semantic_missing
         report_data: dict = {
             "file": verdict.file_path,
+            "incomplete": incomplete,
+            "layer3_not_run": unavailable,
             "verdict": verdict.verdict,
             "flags": [
                 {
@@ -716,7 +753,9 @@ def scan(
             "summary": report.summary,
             "files_checked": report.files_checked,
             "out_of_scope": report.out_of_scope,
+            "out_of_scope_files": list(report.out_of_scope_files),
             "incomplete": report.incomplete,
+            "layer3_not_run": unavailable,
             "skipped": [{"path": s.path, "reason": s.reason} for s in report.skipped],
             "linked": [{"path": s.path, "reason": s.reason} for s in report.linked],
             "verdicts": [
@@ -746,6 +785,8 @@ def scan(
             f"not checked; {len(report.linked)} link(s) inside the folder; "
             f"{len(report.skipped)} skipped"
         )
+        for name in report.out_of_scope_files:
+            click.echo(f"  NOT CHECKED {display_name(name)}")
         for skipped in report.skipped:
             click.echo(f"  SKIPPED {skipped.path}: {skipped.reason}")
         incomplete = report.incomplete
@@ -754,6 +795,14 @@ def scan(
                 "ERROR: nothing to check in this folder; this is not a clean result", err=True
             )
         has_issues = any(has_finding(v) for v in report.verdicts)
+
+    if not effective_layers:
+        incomplete = report_data["incomplete"] = True
+        click.echo(
+            "ERROR: no layers ran, because security.scanner_layers is empty; "
+            "this is not a clean result",
+            err=True,
+        )
 
     # SCA scanning
     if run_sca:
@@ -783,6 +832,9 @@ def scan(
         report_data["trivy"] = trivy_data
         if trivy_data.get("findings"):
             has_issues = True
+
+    if any(report_data.get(name, {}).get("failed") for name in ("sca", "sast", "secrets", "trivy")):
+        incomplete = report_data["incomplete"] = True
 
     if output_file:
         Path(output_file).write_text(json.dumps(report_data, indent=2) + "\n", encoding="utf-8")
@@ -825,12 +877,38 @@ def scan(
     sys.exit(0)
 
 
+_MAX_LISTED = 20
+
+
+def _print_unchecked(label: str, reasons: Sequence[str]) -> None:
+    """Name what a tool did not check, and why."""
+    from open_workspace_builder.security.tool_errors import one_line
+
+    for reason in reasons[:_MAX_LISTED]:
+        click.echo(f"  {label}: {one_line(reason, 500)}")
+    if len(reasons) > _MAX_LISTED:
+        click.echo(f"  {label}: {len(reasons) - _MAX_LISTED} more, all named in the JSON report")
+
+
+def _unchecked(failed: Sequence[str] = (), not_run: Sequence[str] = ()) -> dict[str, list[str]]:
+    """Print what an extra scanner did not check, and return its report keys."""
+    _print_unchecked("NOT CHECKED", failed)
+    _print_unchecked("not run", not_run)
+    return {"failed": list(failed), "not_run": list(not_run)}
+
+
 def _run_sca_scan(target: Path) -> dict:
     """Run SCA scanning on discovered dependencies and return JSON-compatible dict."""
-    from open_workspace_builder.security.dep_audit import audit_single_package
-    from open_workspace_builder.security.dep_discovery import discover_dependencies
+    from open_workspace_builder.security.dep_audit import (
+        FullAuditReport,
+        GuardDogReport,
+        _audit_single_vuln,
+        audit_single_package,
+    )
+    from open_workspace_builder.security.dep_discovery import discover_dependencies, discover_pins
 
     packages = discover_dependencies(target)
+    pins = discover_pins(target)
     if not packages:
         click.echo("\n--- SCA: No dependencies discovered ---")
         return {"vulnerabilities": [], "guarddog_flagged": [], "packages_scanned": []}
@@ -840,12 +918,35 @@ def _run_sca_scan(target: Path) -> dict:
     all_vulns: list[dict] = []
     all_flagged: list[dict] = []
     scanned: list[str] = []
+    looked_up = guarddog_clean = 0
+    failed: list[str] = []
+    not_run: list[str] = []
+    not_looked_up: list[str] = []
+    ratings: list[str] = []
 
     for pkg in packages:
         try:
-            report = audit_single_package(pkg)
-            scanned.append(pkg)
-            for f in report.vuln_report.findings:
+            first, *others = pins.get(pkg) or [None]
+            report = audit_single_package(pkg, first)
+            guarddog = report.guarddog_report
+            reports = [report]
+            for version in others:
+                extra = _audit_single_vuln(pkg, version)
+                reports.append(FullAuditReport(extra, GuardDogReport(flagged=(), clean=())))
+            for r in reports:
+                failed.extend(r.failed)
+                not_looked_up.extend(r.not_looked_up)
+                not_run.extend(reason for reason in r.not_run if reason not in not_run)
+            vulns_known = not any(
+                r.vuln_report.failed or r.vuln_report.not_looked_up or r.vuln_report.not_run
+                for r in reports
+            )
+            looked_up += vulns_known
+            guarddog_clean += bool(guarddog.clean)
+            ratings.extend(guarddog.ratings)
+            if vulns_known or guarddog.clean or guarddog.flagged or guarddog.ratings:
+                scanned.append(pkg)
+            for f in (f for r in reports for f in r.vuln_report.findings):
                 all_vulns.append(
                     {
                         "package": f.package,
@@ -866,27 +967,32 @@ def _run_sca_scan(target: Path) -> dict:
                     }
                 )
         except (ImportError, RuntimeError) as exc:
-            click.echo(f"  [skip] {pkg}: {exc}")
+            failed.append(f"{pkg}: {exc}")
 
     if all_vulns:
         click.echo(f"\n[SCA-VULN] {len(all_vulns)} vulnerabilities found:")
         for v in all_vulns:
             fix_str = f" (fix: {v['fix_version']})" if v.get("fix_version") else ""
             click.echo(f"  {v['package']}  {v['vuln_id']}{fix_str}")
-    else:
-        click.echo("\n[SCA-OK] No known vulnerabilities in discovered dependencies.")
+    elif looked_up and not failed:
+        click.echo(f"\n[SCA-OK] No known vulnerabilities in {looked_up} dependencies looked up.")
 
     if all_flagged:
         click.echo(f"\n[SCA-MALWARE] {len(all_flagged)} guarddog findings:")
         for f in all_flagged:
             click.echo(f"  [{f['severity']}] {f['package']} — {f['rule_name']}")
-    elif scanned:
-        click.echo("[SCA-OK] GuardDog: all scanned packages clean.")
+    elif guarddog_clean and not failed:
+        click.echo(f"[SCA-OK] GuardDog: {guarddog_clean} packages clean.")
 
+    _print_unchecked("GuardDog rating, not counted as a finding", ratings)
+    _print_unchecked("not looked up", not_looked_up)
     return {
         "vulnerabilities": all_vulns,
         "guarddog_flagged": all_flagged,
+        "guarddog_ratings": ratings,
         "packages_scanned": scanned,
+        "not_looked_up": not_looked_up,
+        **_unchecked(failed, not_run),
     }
 
 
@@ -896,13 +1002,23 @@ def _run_sast_scan(target: Path) -> dict:
 
     click.echo(f"\n--- SAST: Running Semgrep on {target} ---")
     try:
-        report = run_semgrep(target)
+        report = cast("SastReport", run_semgrep(target))
     except ImportError:
-        click.echo("  [skip] semgrep not installed")
-        return {"findings": [], "errors": ["semgrep not installed"], "rules_run": 0}
+        return {
+            "findings": [],
+            "errors": ["semgrep not installed"],
+            "rules_run": 0,
+            "files_scanned": 0,
+            **_unchecked(not_run=["semgrep is not installed"]),
+        }
     except RuntimeError as exc:
-        click.echo(f"  [error] {exc}")
-        return {"findings": [], "errors": [str(exc)], "rules_run": 0}
+        return {
+            "findings": [],
+            "errors": [str(exc)],
+            "rules_run": 0,
+            "files_scanned": 0,
+            **_unchecked(failed=[str(exc)]),
+        }
 
     findings_data = [
         {
@@ -925,29 +1041,56 @@ def _run_sast_scan(target: Path) -> dict:
         for f in report.findings:
             click.echo(f"  [{f.severity}] {f.rule_id}")
             click.echo(f"    {f.file}:{f.line}")
-    else:
-        click.echo("\n[SAST-OK] No findings.")
+    elif not report.failed and not report.errors:
+        if report.files_scanned:
+            click.echo(f"\n[SAST-OK] No findings in {report.files_scanned} file(s).")
+        else:
+            click.echo("\n[SAST] No files that the Semgrep rules cover.")
+    elif not report.failed:
+        click.echo("\n[SAST] No findings, but some files were not fully checked.")
 
+    if not report.failed:
+        _print_unchecked("not fully checked", report.errors)
     return {
         "findings": findings_data,
         "errors": list(report.errors),
         "rules_run": report.rules_run,
+        "files_scanned": report.files_scanned,
+        **_unchecked(failed=[report.failed] if report.failed else []),
     }
 
 
 def _run_secrets_scan(target: Path, config: "Config") -> dict:
     """Run secrets scanning and return JSON-compatible dict."""
-    from open_workspace_builder.security.secrets_scanner import get_secrets_backend
+    from open_workspace_builder.security.secrets_scanner import (
+        IncompleteSecretsScan,
+        get_secrets_backend,
+    )
 
     scanner_name = config.security.secrets_scanner
     click.echo(f"\n--- Secrets: Running {scanner_name} on {target} ---")
 
     backend = get_secrets_backend(scanner_name)
     if not backend.is_available():
-        click.echo(f"  [skip] {scanner_name} not available")
-        return {"findings": [], "scanner": scanner_name, "error": f"{scanner_name} not available"}
+        return {
+            "findings": [],
+            "scanner": scanner_name,
+            "error": f"{scanner_name} not available",
+            **_unchecked(not_run=[_secrets_unavailable(scanner_name)]),
+        }
 
-    findings, _exit_code = backend.scan_path(target)
+    try:
+        findings, _exit_code = backend.scan_path(target)
+        gaps: list[str] = []
+    except IncompleteSecretsScan as exc:
+        findings, gaps = exc.findings, [str(exc)]
+    except RuntimeError as exc:
+        return {
+            "findings": [],
+            "scanner": scanner_name,
+            "error": str(exc),
+            **_unchecked(failed=[str(exc)]),
+        }
     findings_data = [
         {
             "file": f.file,
@@ -963,10 +1106,16 @@ def _run_secrets_scan(target: Path, config: "Config") -> dict:
         click.echo(f"\n[SECRETS] {len(findings)} finding(s):")
         for f in findings:
             click.echo(f"  [{f.rule_id}] {f.file}:{f.line} — {f.description}")
-    else:
+    elif not gaps:
         click.echo("\n[SECRETS-OK] No secrets found.")
 
-    return {"findings": findings_data, "scanner": scanner_name}
+    return {"findings": findings_data, "scanner": scanner_name, **_unchecked(failed=gaps)}
+
+
+def _secrets_unavailable(scanner_name: str) -> str:
+    if scanner_name == "ggshield":
+        return "ggshield is not installed or GITGUARDIAN_API_KEY is not set"
+    return f"{scanner_name} is not installed"
 
 
 def _run_trivy_scan(target: Path) -> dict:
@@ -977,11 +1126,13 @@ def _run_trivy_scan(target: Path) -> dict:
     try:
         result = scan_filesystem(target)
     except ImportError:
-        click.echo("  [skip] trivy not installed")
-        return {"findings": [], "errors": ["trivy not installed"]}
+        return {
+            "findings": [],
+            "errors": ["trivy not installed"],
+            **_unchecked(not_run=["trivy is not installed"]),
+        }
     except RuntimeError as exc:
-        click.echo(f"  [error] {exc}")
-        return {"findings": [], "errors": [str(exc)]}
+        return {"findings": [], "errors": [str(exc)], **_unchecked(failed=[str(exc)])}
 
     findings_data = [
         {
@@ -1008,18 +1159,32 @@ def _run_trivy_scan(target: Path) -> dict:
         "findings": findings_data,
         "trivy_version": result.trivy_version,
         "ecosystems_scanned": list(result.ecosystems_scanned),
+        **_unchecked(),
     }
 
 
-def _layer3_unavailable_reason(config: Config) -> str | None:
-    """Return why Layer 3 cannot run, or None if it can."""
-    import importlib.util
+_LAYER3_NOT_CONFIGURED = "Layer 3 (semantic) is not configured; running Layers 1-2."
 
-    if importlib.util.find_spec("litellm") is None:
-        return "litellm is not installed (install the 'llm' or 'security' extra)"
-    if not getattr(config.models, "security_scan", ""):
-        return "models.security_scan is empty in config"
-    return None
+
+def _warn_layer3_missing(reason: str) -> None:
+    click.echo(
+        f"WARNING: Layer 3 (semantic) is enabled in config but will NOT run: {reason}. "
+        f"Files are not fully checked without it. To leave Layer 3 out, set "
+        f"security.scanner_layers: [1, 2].",
+        err=True,
+    )
+
+
+def _announce_layer3(config: Config) -> None:
+    """Say before files are installed that Layer 3 will not check them."""
+    from open_workspace_builder.config import layer3_unavailable_reason
+
+    if 3 in selected_layers(config):
+        unavailable = layer3_unavailable_reason(config)
+        if unavailable is not None:
+            _warn_layer3_missing(unavailable)
+    elif config.security.scanner_layers is None:
+        click.echo(_LAYER3_NOT_CONFIGURED, err=True)
 
 
 def _print_verdict(file_path: str, verdict: str, flag_count: int) -> None:
@@ -1071,8 +1236,8 @@ def security_sast(
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
 
-    if fmt == "sarif":
-        output = result if isinstance(result, str) else ""
+    if isinstance(result, str):
+        output = result
     elif fmt == "json":
         output = json.dumps(
             {
@@ -1089,6 +1254,8 @@ def security_sast(
                 ],
                 "errors": list(result.errors),
                 "rules_run": result.rules_run,
+                "files_scanned": result.files_scanned,
+                "failed": [result.failed] if result.failed else [],
             },
             indent=2,
         )
@@ -1106,18 +1273,22 @@ def security_sast(
         return
     if any(f.severity == "ERROR" for f in result.findings):
         sys.exit(2)
+    if result.failed:
+        click.echo(f"Error: {result.failed}; this is not a clean result", err=True)
+        sys.exit(1)
 
 
 def _format_sast_text(report) -> str:  # noqa: ANN001
     """Format a SastReport as human-readable text."""
     from open_workspace_builder.security.sast import SastReport
+    from open_workspace_builder.security.tool_errors import one_line
 
     if not isinstance(report, SastReport):
         return str(report)
 
     lines = [
         "=== SAST Scan (Semgrep) ===",
-        f"Rules run: {report.rules_run}",
+        f"Files scanned: {report.files_scanned}",
         "",
     ]
 
@@ -1130,6 +1301,11 @@ def _format_sast_text(report) -> str:  # noqa: ANN001
         lines.append(f"  {f.message}")
         if f.code:
             lines.append(f"  > {f.code}")
+        lines.append("")
+
+    if report.errors:
+        lines.append("Not fully checked:")
+        lines.extend(f"  {one_line(error, 500)}" for error in report.errors)
         lines.append("")
 
     lines.append(
@@ -1173,7 +1349,10 @@ def security_secrets(
     config_path: str | None,
 ) -> None:
     """Scan for hardcoded secrets and credentials."""
-    from open_workspace_builder.security.secrets_scanner import get_secrets_backend
+    from open_workspace_builder.security.secrets_scanner import (
+        IncompleteSecretsScan,
+        get_secrets_backend,
+    )
 
     config = load_config(config_path, cli_name=ctx.obj.get("cli_name"))
 
@@ -1189,7 +1368,15 @@ def security_secrets(
         sys.exit(1)
 
     target = Path(path)
-    findings, _exit_code = backend.scan_path(target)
+    try:
+        findings, _exit_code = backend.scan_path(target)
+        incomplete = False
+    except IncompleteSecretsScan as exc:
+        findings, incomplete = exc.findings, True
+        click.echo(f"Error: {exc}", err=True)
+    except RuntimeError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
 
     if output_format == "json":
         data = [
@@ -1208,10 +1395,10 @@ def security_secrets(
             click.echo(f"[SECRETS] {len(findings)} finding(s):")
             for f in findings:
                 click.echo(f"  [{f.rule_id}] {f.file}:{f.line} — {f.description}")
-        else:
+        elif not incomplete:
             click.echo("[SECRETS-OK] No secrets found.")
 
-    sys.exit(2 if findings else 0)
+    sys.exit(2 if findings else int(incomplete))
 
 
 # ── owb security trivy ──────────────────────────────────────────────────────
@@ -1832,7 +2019,7 @@ def audit_deps(
 
     By default runs pip-audit (Layer A) only. Use --deep to add GuardDog
     heuristic scanning (Layer B). Use --licenses to include license compliance
-    checking. Exit code 0 if clean, 2 if findings.
+    checking. Exit code 0 if clean, 2 if findings, 1 if a check failed.
     """
     from open_workspace_builder.security.dep_audit import run_full_audit
 
@@ -1855,18 +2042,19 @@ def audit_deps(
     else:
         _print_audit_text(report, include_fix=fix)
 
-    if licenses:
-        _run_license_check_inline(policy, fmt)
+    incomplete = bool(report.failed or report.guarddog_report.not_run)
+    if licenses and not _run_license_check_inline(policy, fmt):
+        incomplete = True
 
     if output_file:
         Path(output_file).write_text(json.dumps(report_data, indent=2) + "\n", encoding="utf-8")
         click.echo(f"Report written to {output_file}")
 
-    sys.exit(2 if has_findings else 0)
+    sys.exit(2 if has_findings else 1 if incomplete else 0)
 
 
-def _run_license_check_inline(policy_flag: str | None, fmt: str) -> None:
-    """Run license check as part of audit deps --licenses."""
+def _run_license_check_inline(policy_flag: str | None, fmt: str) -> bool:
+    """Run license check as part of audit deps --licenses. Return False if it failed."""
     from open_workspace_builder.security.license_audit import (
         audit_licenses,
         format_license_report,
@@ -1878,12 +2066,13 @@ def _run_license_check_inline(policy_flag: str | None, fmt: str) -> None:
         report = audit_licenses(policy_path)
     except (ValueError, RuntimeError) as exc:
         click.echo(f"License check error: {exc}")
-        return
+        return False
 
     if fmt == "json":
         click.echo(json.dumps(format_license_report(report), indent=2))
     else:
         print_license_report(report)
+    return True
 
 
 @audit.command("package")
@@ -1935,7 +2124,9 @@ def audit_package(
         Path(output_file).write_text(json.dumps(report_data, indent=2) + "\n", encoding="utf-8")
         click.echo(f"Report written to {output_file}")
 
-    sys.exit(2 if has_findings else 0)
+    gd = report.guarddog_report
+    incomplete = bool(report.failed or gd.not_run or gd.not_looked_up)
+    sys.exit(2 if has_findings else 1 if incomplete else 0)
 
 
 @audit.command("check-suppressions")
@@ -2219,6 +2410,10 @@ def _format_full_report(report: object, *, include_fix: bool) -> dict:
             for f in gd.flagged
         ],
         "guarddog_clean": list(gd.clean),
+        "guarddog_ratings": list(gd.ratings),
+        "failed": list(report.failed),  # type: ignore[union-attr]
+        "not_run": list(report.not_run),  # type: ignore[union-attr]
+        "not_looked_up": list(report.not_looked_up),  # type: ignore[union-attr]
     }
     if include_fix:
         data["fix_suggestions"] = list(vuln.fix_suggestions)
@@ -2236,11 +2431,15 @@ def _print_audit_text(report: object, *, include_fix: bool) -> None:
             fix_str = f" (fix: {f.fix_version})" if f.fix_version else ""
             click.echo(f"  {f.package}=={f.installed_version}  {f.vuln_id}{fix_str}")
             click.echo(f"    {f.description}")
-    else:
+    elif not (vuln.failed or vuln.not_looked_up or vuln.not_run):
         click.echo("\n[OK] No known vulnerabilities found.")
 
-    if vuln.skipped:
-        click.echo(f"\n[SKIP] {len(vuln.skipped)} packages skipped: {', '.join(vuln.skipped)}")
+    _print_unchecked("NOT CHECKED", report.failed)  # type: ignore[union-attr]
+    _print_unchecked("not run", report.not_run)  # type: ignore[union-attr]
+    _print_unchecked("not looked up", report.not_looked_up)  # type: ignore[union-attr]
+    if vuln.not_looked_up:
+        click.echo("  `owb audit package NAME --version X` looks up an exact version.")
+    _print_unchecked("GuardDog rating, not counted as a finding", gd.ratings)
 
     if include_fix and vuln.fix_suggestions:
         click.echo("\n[FIX] Suggested version pins:")
@@ -2256,7 +2455,8 @@ def _print_audit_text(report: object, *, include_fix: bool) -> None:
     elif gd.clean:
         click.echo(f"\n[OK] GuardDog: {len(gd.clean)} packages clean.")
 
-    if not vuln.findings and not gd.flagged:
+    unchecked = report.failed or report.not_run or report.not_looked_up  # type: ignore[union-attr]
+    if not (vuln.findings or gd.flagged or gd.ratings or unchecked):
         click.echo("\nAll checks passed.")
 
 

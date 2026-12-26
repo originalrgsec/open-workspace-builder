@@ -8,10 +8,13 @@ from pathlib import Path
 
 # Standard library module names (Python 3.10+).
 _STDLIB_MODULES: frozenset[str] = (
-    frozenset(sys.stdlib_module_names)
-    if hasattr(sys, "stdlib_module_names")
-    else frozenset()
+    frozenset(sys.stdlib_module_names) if hasattr(sys, "stdlib_module_names") else frozenset()
 )
+
+# What may follow "name[extra]==1.2.3": a marker, comment, line continuation or hash.
+_AFTER_PIN = re.compile(r"[;#\\]|\s--")
+_PIN_NAME = re.compile(r"([A-Za-z0-9][\w.-]*)\s*(?:\[[^\]]*\])?")
+_PIN_VERSION = re.compile(r"\d[\w.!+-]*")
 
 
 def discover_dependencies(path: Path) -> list[str]:
@@ -35,6 +38,35 @@ def discover_dependencies(path: Path) -> list[str]:
     for child in path.rglob("*.py"):
         packages.update(_parse_imports(child))
     return sorted(packages)
+
+
+def discover_pins(path: Path) -> dict[str, list[str]]:
+    """Return the versions pinned with ``==`` in the same files, by package name."""
+    if path.is_file():
+        files = [path]
+    else:
+        files = [*path.rglob("requirements*.txt"), *path.rglob("pyproject.toml")]
+    pins: dict[str, set[str]] = {}
+    for file in files:
+        if file.name == "pyproject.toml":
+            lines = re.findall(r'"([^"\n]+)"', file.read_text(encoding="utf-8"))
+        elif file.name.startswith("requirements") and file.name.endswith(".txt"):
+            lines = file.read_text(encoding="utf-8").splitlines()
+        else:
+            continue
+        for line in lines:
+            pin = _exact_pin(line)
+            if pin:
+                pins.setdefault(_normalize(pin[0]), set()).add(pin[1])
+    return {name: sorted(versions) for name, versions in sorted(pins.items())}
+
+
+def _exact_pin(line: str) -> tuple[str, str] | None:
+    """Return the name and version of ``name==version``. Takes linear time on any line."""
+    left, _, right = _AFTER_PIN.split(line, maxsplit=1)[0].partition("==")
+    name = _PIN_NAME.fullmatch(left.strip())
+    version = _PIN_VERSION.fullmatch(right.removeprefix("=").strip())
+    return (name.group(1), version.group()) if name and version else None
 
 
 def _discover_from_file(path: Path) -> list[str]:

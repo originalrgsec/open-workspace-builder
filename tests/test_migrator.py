@@ -146,7 +146,7 @@ class TestMigrateSecurityBlocking:
             ),
         )
 
-        with patch("open_workspace_builder.engine.migrator.Scanner") as MockScanner:
+        with patch("open_workspace_builder.engine.migrator.InstallScanner") as MockScanner:
             mock_instance = MagicMock()
             mock_instance.scan_file.return_value = flagged_verdict
             MockScanner.return_value = mock_instance
@@ -180,7 +180,7 @@ class TestMigrateSecurityBlocking:
             ),
         )
 
-        with patch("open_workspace_builder.engine.migrator.Scanner") as MockScanner:
+        with patch("open_workspace_builder.engine.migrator.InstallScanner") as MockScanner:
             mock_instance = MagicMock()
             mock_instance.scan_file.return_value = malicious_verdict
             MockScanner.return_value = mock_instance
@@ -197,7 +197,7 @@ class TestMigrateSecurityBlocking:
     def test_file_with_an_error_verdict_is_blocked(
         self, drifted_workspace: Path, content_root: Path, default_config: Config
     ) -> None:
-        with patch("open_workspace_builder.engine.migrator.Scanner") as scanner:
+        with patch("open_workspace_builder.engine.migrator.InstallScanner") as scanner:
             scanner.return_value.scan_file.return_value = ScanVerdict("a.md", "error", ())
             report = migrate_workspace(
                 drifted_workspace,

@@ -131,7 +131,11 @@ CONTEXT_WORDS = ("api", "key", "token", "secret", "auth", "password", "credentia
 
 PATTERNS: tuple[Pattern, ...] = (
     # Secrets — always scanned
-    Pattern("openai_api_key", "secret", re.compile(r"sk-[a-zA-Z0-9]{20,}")),
+    Pattern(
+        "openai_api_key",
+        "secret",
+        re.compile(r"sk-(?:(?:proj|svcacct|admin)-[\w\-]{20,}|[a-zA-Z0-9]{20,})"),
+    ),
     Pattern(
         "github_token",
         "secret",
@@ -150,12 +154,14 @@ PATTERNS: tuple[Pattern, ...] = (
     Pattern(
         "connection_string_password",
         "secret",
-        re.compile(r"(password|passwd|pwd)\s*[:=]\s*\S+", re.IGNORECASE),
+        re.compile(r"(password|passwd|pwd)[\"']?\s*[:=]\s*\S+", re.IGNORECASE),
     ),
     Pattern(
         "url_with_credentials",
         "secret",
-        re.compile(r"://[^@\s]{3,}@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}"),
+        re.compile(
+            r"://(?:[^@\s]{3,2000}@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}|[^@\s/:]*:[^@\s/]+@[a-zA-Z0-9.\-]+)"
+        ),
     ),
     Pattern(
         "hex_api_key",
@@ -264,6 +270,23 @@ class Profile:
         )
 
 
+def mask_line(line: str) -> str:
+    """The line without its secrets: PII is masked, and the rest is cut at the first secret.
+
+    A pattern may match only the start of a secret (a key block, a passphrase with
+    spaces), so nothing that follows one is shown.
+    """
+    starts = [m.start() for p in PATTERNS if p.category == "secret" for m in p.regex.finditer(line)]
+    cut = min(starts, default=len(line))
+    spans = sorted(m.span() for p in PATTERNS for m in p.regex.finditer(line[:cut]))
+    shown, end = "", 0
+    for start, stop in spans:
+        if start >= end:
+            shown += line[end:start] + "***"
+        end = max(end, stop)
+    return shown + line[end:cut] + ("***" if starts else "")
+
+
 @dataclass(frozen=True)
 class Finding:
     file: str
@@ -275,6 +298,8 @@ class Finding:
 
     def masked_text(self) -> str:
         text = self.matched_text
+        if self.category == "secret":
+            return text[:4] + "***"
         if len(text) <= 8:
             return text[:2] + "***"
         return text[:4] + "***" + text[-3:]
@@ -286,7 +311,7 @@ class Finding:
             "pattern": self.pattern_name,
             "category": self.category,
             "masked": self.masked_text(),
-            "context": self.context_line.strip()[:120],
+            "context": mask_line(self.context_line).strip()[:120],
         }
 
 

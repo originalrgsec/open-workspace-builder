@@ -12,7 +12,10 @@ The first layer validates file properties without reading content. It catches na
 
 The second layer applies regex patterns against file content. The default pattern set (`owb-default`) includes 63 patterns in 13 categories, among them data exfiltration, persistence, prompt injection, jailbreaks, privilege escalation, sensitive paths, hidden markdown, MCP manipulation, and downloaded or decoded content that is executed.
 
-Scripts and `package.json` also get whole-file checks that no single line can answer, such as a value that is decoded in one place and executed in another.
+Scripts and `package.json` also get whole-file checks that no single line can answer, such as a value that is decoded in one place and executed in another. They follow:
+
+- a decoded or downloaded value through variables, through helper functions in the same file, into a PowerShell pipeline and into the input of a shell or other interpreter
+- a file that a shell, Python or PowerShell script downloads or decodes on one line and runs on another
 
 Patterns are loaded from an extensible registry. You can add project-specific pattern files to the registry overlay directory for custom detection rules.
 
@@ -28,17 +31,34 @@ pip install "open-workspace-builder[llm]"
 
 Without the extra, Layers 1 and 2 still provide coverage for the most common attack patterns.
 
+Layer 3 is on if you configured it: `models.security_scan` names a model, or `security.scanner_layers` includes 3. Otherwise Layers 1 and 2 run, and the output says that Layer 3 is not configured. If Layer 3 is configured and cannot run, the scan is incomplete and never ends as clean. To leave it out, pass `--layers 1,2` or set `security.scanner_layers: [1, 2]`.
+
+`owb migrate`, `owb update` and `owb ecc update` follow the same rule and always run Layers 1 and 2. If Layer 3 is configured and cannot run, they say so before they start, check files with Layers 1 and 2, and exit 1 if any file needed checking. The limits on files and bytes sent to the model apply to them as well.
+
+There is one exception. For the trusted Everything Claude Code repository, `owb ecc update` runs Layer 1 only, and says that Layers 2 and 3 did not run. To have it checked fully, set `security.trusted_upstream_urls: []`. Adding a repository to that list has no effect on `owb ecc update`.
+
+If `security.scanner_layers` is an empty list, `owb security scan` says that no layers ran and exits 1.
+
+The MCP tool `owb_security_scan` follows the same rule. It asks for confirmation, with a token estimate, before Layer 3 runs.
+
 ## What a Directory Scan Covers
 
-`owb security scan` opens every markdown file, script and `package.json` below the folder, including inside `node_modules`. A symbolic link that leaves the folder is not followed and makes the scan incomplete.
+`owb security scan` opens every markdown file, script and `package.json` below the folder, including inside `node_modules`. A file with no extension counts as a script if it starts with `#!`, is executable, or is anywhere inside a folder named `scripts`, `hooks` or `bin`. A symbolic link that leaves the folder is not followed and makes the scan incomplete.
 
-The report lists what was not checked and why. A folder with nothing to check, an unreadable file or a limit that was reached never ends as clean. The [CLI reference](../reference/cli.md#owb-security-scan) lists file types, limits and exit codes.
+The report lists what was not checked and why. Files of other types are counted and named, and do not make the scan incomplete. The MCP tool names the first 200. A folder with nothing to check, an unreadable file or a limit that was reached never ends as clean. The [CLI reference](../reference/cli.md#owb-security-scan) lists file types, limits and exit codes.
 
 What the scanner does not do:
 
 - It does not open archives or native executables. It reports that they are there.
-- It does not open other file types, such as `.json`, `.txt`, `.html` or a script with no extension and no `#!` header. It counts them.
-- It does not follow a value through functions, or connect a file that is downloaded with a later command that runs it.
+- It does not open other file types, such as `.json`, `.txt` or `.html`, even when they are executable. It names them, so you can read them yourself.
+- It does not follow a value or a file from one file to another, or through an object, a list or an environment variable.
+- It connects a download with the command that runs it in scripts only. Commands in markdown are read one at a time. In JavaScript it sees only downloads made with `curl` or `wget`. It does not cover `.bat`, `.cmd` and `.vbs`, or a program written inside `python -c`.
+- It does not follow a loop over a file pattern, a command built by appending to a list, or a download made through an object it does not know, such as a session that is passed to a function.
+- It gives up on a script that is too long or too complex, for example one with a command line of more than 4,000 characters next to a download. It reports that, and the scan is incomplete.
+- It does not look inside a downloaded archive, or connect `git clone` or `tar` with a later command.
+- It does not connect a downloaded program that is copied into a folder on the `PATH` with a later command that starts it by name alone.
+- It treats every value given to an interpreter with `-c` or `-e` as code, also when the value is only an argument to that code. This can flag a harmless script.
+- A download that is run is a finding even when the script verifies a checksum first, because the script's author also chose the checksum.
 - Patterns recognize known shapes. A determined author can write around them. A clean result is not proof that a skill is safe.
 
 ## Scanner Integration Points
@@ -46,7 +66,7 @@ What the scanner does not do:
 The security scanner runs automatically at several points in the OWB workflow:
 
 - **During `owb migrate`**: Every file proposed for update is scanned before it is written. Files that fail are blocked, and so are shell scripts and files that could not be fully checked.
-- **During `owb update`**: Upstream content is scanned before acceptance.
+- **During `owb update` and `owb ecc update`**: Upstream content is scanned before acceptance.
 - **On demand via `owb security scan`**: Scan any file or directory at any time.
 - **During skill evaluation**: The `owb eval` pipeline includes a security pass before scoring.
 
@@ -66,6 +86,8 @@ OWB integrates pre-commit secrets detection to prevent credentials from entering
 
 The secrets scanner hooks into pre-commit to block commits containing detected secrets. On-demand scanning is available via `owb security secrets`.
 
+gitleaks follows a `.gitleaks.toml` in the scanned folder, which can turn rules off, and does not open archives. A clean result for an untrusted folder does not prove that it holds no secrets.
+
 The active backend is controlled by the `security.secrets_scanner` config key (default: `gitleaks`).
 
 ## Trivy Integration
@@ -74,7 +96,7 @@ The active backend is controlled by the `security.secrets_scanner` config key (d
 
 Trivy is pinned to **v0.69.3**. Versions 0.69.4 through 0.69.6 are blocked due to CVE-2026-33634, a supply-chain compromise affecting those releases. OWB enforces this version constraint automatically and will refuse to run a blocked version.
 
-On-demand scanning is available via `owb security trivy`.
+On-demand scanning is available via `owb security trivy`. Trivy reports nothing, and OWB says "OK", for a lock file that Trivy cannot parse.
 
 ## Package Quarantine
 

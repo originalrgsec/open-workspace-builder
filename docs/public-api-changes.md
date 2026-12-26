@@ -5,6 +5,108 @@ consecutive open-workspace-builder releases. Downstream consumers
 (claude-workspace-builder and any future packages depending on OWB)
 read this file to absorb breaking changes in their next sprint.
 
+## v1.20.1 → v1.21.0
+
+### Changed: `SecurityConfig.scanner_layers` defaults to `None`
+
+- **Before:** `(1, 2, 3)`, whether or not a model was configured.
+- **After:** `None` means that the user did not choose. `config.selected_layers(config)`
+  gives the layers to run: the chosen ones, or 1, 2 and 3 if `models.security_scan` is
+  set, or 1 and 2. `config.layer3_unavailable_reason(config)` says why Layer 3 cannot run. `Scanner()` without layers runs
+  1 and 2, and 3 if it is given a `backend`.
+
+**Consumer impact:** code that reads `scanner_layers` has to call `selected_layers`.
+An existing config without a model behaves as before. One that names a model or lists
+layer 3 has chosen Layer 3.
+
+### Changed: a configured Layer 3 that cannot run makes the scan incomplete
+
+- **Before:** `owb security scan` printed a warning and could exit 0.
+- **After:** it exits 1, or 2 if something was found. `ScanReport.incomplete` is true
+  when layer 3 is selected and `Scanner` was given no `backend`. The new field
+  `ScanReport.semantic_missing` and property `Scanner.semantic_missing` say so.
+  `scan_file` returns the same verdicts as before, so check the property.
+
+### Changed: `owb migrate` runs Layer 3 when it is configured
+
+Before, it selected Layer 3 and never ran it. If Layer 3 is configured but does not
+check every file, `MigrateReport.layer3_not_run` gives the reason and the command
+exits 1.
+
+### Changed: `owb update` and `owb ecc update` run Layer 3 when it is configured
+
+- **Before:** `owb update` always ran Layers 1 and 2, and `owb ecc update` did not read
+  the configuration.
+- **After:** both run the configured layers, and always 1 and 2. If Layer 3 is configured
+  but does not check every file, they exit 1. The reason is in `UpdateSummary.layer3_not_run`
+  and in `layer3_not_run` in `.update-log.jsonl`. `owb ecc update` still runs only Layer 1
+  for the trusted repository, and now says so. The configuration can take that trust away
+  and cannot give it to another repository.
+
+A file that is blocked only because the model failed is recorded in the reputation ledger
+as `unreviewed`, not as `confirmed_malicious`. `security.install_scan.InstallScanner` is
+the scanner that all three install commands use. `run_update` without a scanner still runs
+Layers 1 and 2.
+
+### Changed: MCP tool `owb_security_scan`
+
+Without `layers` it follows the configuration; before, it always ran 1 and 2. Layer 3
+now really runs, after the cost confirmation. If it cannot run, the result is an error
+with `incomplete` true and the reason in `layer3_not_run`.
+
+### Changed: a security tool that failed is not reported as clean
+
+- **Before:** `owb security scan`, `security sast`, `security secrets`, `audit deps`,
+  `audit package` and `audit gate` could report "OK" when Semgrep, pip-audit, GuardDog,
+  gitleaks or Trivy had failed.
+- **After:** they name what was not checked and exit 1, or 2 if something was found.
+  `audit gate` fails (exit 2), unless `fail_closed` is off. The MCP tools `owb_audit_deps`
+  and `owb_audit_package` return an error with the same data.
+- **JSON, added:** `failed` and `not_run` for each scanner in `owb security scan`;
+  `not_looked_up` and `guarddog_ratings` for SCA; `files_scanned` for SAST. `audit deps`
+  and `audit package` have all of these except `files_scanned`; `security sast` has
+  `failed` and `files_scanned`. `packages_scanned` now holds only packages that at least
+  one tool checked.
+- **Python, added:** `SastReport.failed` and `files_scanned`; `failed`, `not_looked_up` and
+  `not_run` on `AuditReport`, `GuardDogReport` and `FullAuditReport`;
+  `GuardDogReport.ratings`; `audit_known_vulns(only=(name, version))`;
+  `audit_malicious_code(collect_errors=True)`; `dep_discovery.discover_pins`.
+- **Python, changed:** `run_semgrep`, `trivy.scan_filesystem` and the secrets backends raise
+  `RuntimeError` when the tool gives no usable report. `run_full_audit` and
+  `audit_single_package` report a GuardDog failure in `failed` or `not_run` and no longer
+  raise it, so the pip-audit results are kept.
+- **gitleaks:** if it skipped a file, `scan_path` raises `IncompleteSecretsScan`, a
+  `RuntimeError` whose `findings` hold what it found. Versions before 8.21.3 are refused:
+  they write the report, with the secrets, to a file named `-`.
+
+`SastReport.rules_run` still holds the number of scanned files, as it always did. Use
+`files_scanned`.
+
+### Behavior changed: bundled `dependency-gate.py`
+
+It blocks more commands; see the release notes. `PackageSpec` has a new field `channels`,
+empty by default, and `Inspection` has one too. `ALLOWED_CONDA_CHANNELS` is a new list.
+Hook input that is not a JSON object is denied.
+
+### Behavior changed: `owb init` writes no `uv.toml`
+
+An existing file is left alone.
+
+**Removed** from `security.quarantine`: `compute_exclude_newer`, `generate_uv_toml` and
+`render_uv_toml`.
+
+### Added: names of files that were not opened
+
+`ScanReport.out_of_scope_files`, and `out_of_scope_files` in the JSON report and the MCP
+result. The MCP result names 200 at most and counts the rest in `out_of_scope_not_named`.
+The JSON report also has `layer3_not_run`, and `incomplete` for a single file.
+`Enumeration.out_of_scope` is now a read-only property.
+
+### Changed: more files are opened
+
+A file with no extension and no script header is scanned if it is executable or inside a
+folder named `scripts`, `hooks` or `bin`.
+
 ## v1.19.0 → v1.20.0
 
 ### Added: `open_workspace_builder.security.install_commands`
