@@ -1951,6 +1951,12 @@ CONDITIONAL_LICENSES: frozenset[str] = frozenset(
         "bsl-1.0",
         "artistic-2.0",
         "artistic license 2.0",
+        # Permissive, plus a duty to acknowledge the author.
+        "bsd-4-clause",
+        "bsd 4-clause",
+        "apache-1.1",
+        "apache 1.1",
+        "apache license 1.1",
     }
 )
 
@@ -2411,7 +2417,7 @@ def _result_issue(result: dict[str, Any]) -> str | None:
     if result["license_conditional"]:
         print(
             f"dependency-gate: {pkg_name} — conditional license "
-            f"({result['license']}). Verify conditions do not apply.",
+            f"({result['license']}). Check that you can meet its conditions.",
             file=sys.stderr,
         )
     if not result["quarantine_ok"]:
