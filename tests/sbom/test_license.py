@@ -61,6 +61,8 @@ class TestLoadAllowedLicenses:
         policy = load_allowed_licenses()
         assert policy.classify("MIT") == "allowed"
         assert policy.classify("MPL-2.0") == "conditional"
+        assert policy.classify("BSD-4-Clause") == "conditional"
+        assert policy.classify("Apache-1.1") == "conditional"
         assert policy.classify("GPL-3.0") == "disallowed"
         assert policy.classify("Made-Up-License-1.0") == "unknown"
 

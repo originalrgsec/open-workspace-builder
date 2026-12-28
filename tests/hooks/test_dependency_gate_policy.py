@@ -86,6 +86,12 @@ def test_license_conditional(gate) -> None:
     assert gate.evaluate_license("MPL-2.0 OR MIT") == (True, False)
 
 
+@pytest.mark.parametrize("license_name", ["BSD-4-Clause", "BSD 4-Clause", "Apache-1.1"])
+def test_acknowledgment_license_is_conditional(gate, license_name: str) -> None:
+    assert gate.evaluate_license(license_name) == (True, True)
+    assert gate.evaluate_license(f"{license_name} AND GPL-3.0-only")[0] is False
+
+
 def test_pypi_license_prefers_expression_then_classifiers(gate) -> None:
     assert gate._pypi_license({"license_expression": "MIT", "license": "GPL"}) == "MIT"
     info = {"license": "", "classifiers": ["License :: OSI Approved :: MIT License"]}

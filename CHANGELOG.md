@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.21.1] - 2026-12-28
+
+**If you use the dependency-gate hook, copy the new version over your installed
+one.** Upgrading the package does not change an installed copy. Keep your own
+entries in the allowlists.
+
+### Changed
+
+- **The dependency gate and the SBOM allow `BSD-4-Clause` and `Apache-1.1` with
+  conditions.** Both are permissive licenses that also require an acknowledgment of
+  the author. The gate blocked packages that declare them. `owb audit licenses` still
+  reports them as unknown, for you to review, and the bundled policy document does not
+  list them yet.
+- The gate's message for a conditional license says "Check that you can meet its
+  conditions."
+
 ## [1.21.0] - 2026-12-26
 
 **If you use the dependency-gate hook, copy the new version over your installed
